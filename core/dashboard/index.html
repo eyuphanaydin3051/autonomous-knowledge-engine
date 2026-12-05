@@ -363,6 +363,57 @@
       </div>
     </div>
 
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>🔍 Global Bilgi Arama (SQLite FTS5) &amp; Çalışma Yardımcıları</span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <select id="studyAidCourse" class="filter-input" style="min-width:110px; padding:4px 8px;"></select>
+            <button class="btn-sm" onclick="genStudyAid('formula', this)">📐 Formül Kağıdı</button>
+            <button class="btn-sm" onclick="genStudyAid('anki', this)">🃏 Anki Flashcard</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <input type="text" id="ftsQueryInput" class="filter-input" style="flex:1;" placeholder="Tüm notlarda ve önbellekte ara (ör. Simplex, Hessian, Nusselt)..." onkeydown="if(event.key==='Enter') runKnowledgeSearch()" />
+            <button class="primary btn-sm" onclick="runKnowledgeSearch()">Ara</button>
+          </div>
+          <div id="ftsResultsBox"><div class="empty">Arama yapmak için bir terim girin.</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>📅 Teslim Takvimi (Deadlines)</span>
+            <span id="deadlinesBadge" class="badge badge-muted">0</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <select id="dlCourse" class="filter-input" style="min-width:95px;"></select>
+            <input type="text" id="dlTitle" class="filter-input" style="min-width:160px; flex:1;" placeholder="Teslim başlığı..." />
+            <input type="datetime-local" id="dlDue" class="filter-input" style="min-width:170px;" />
+            <button class="primary btn-sm" onclick="addDeadlineItem()">+ Ekle</button>
+          </div>
+          <div id="deadlinesBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span>🧐 İnsan Onayı / İnceleme Kuyruğu (_Inceleme_Gerekli)</span>
+          <span id="reviewCountBadge" class="badge badge-muted">0</span>
+        </div>
+        <button class="btn-sm" onclick="refreshReviewQueue()">↻ Yenile</button>
+      </div>
+      <div class="panel-body" id="reviewQueueContainer"></div>
+    </div>
+
     <div class="panel" style="margin-bottom: 14px;">
       <div class="panel-head">
         <div class="tabs">
@@ -783,6 +834,7 @@
       renderSessions();
       renderLogs();
       updatePhase3Indicators(data);
+      updatePhase4Indicators(data);
     }
 
     let currentModalConv = null;
@@ -791,23 +843,35 @@
       if (!lastData) return;
       const q = (document.getElementById('sessionSearch')?.value || '').trim().toLowerCase();
       const onlyOk = document.getElementById('sessionOnlyOk')?.checked;
-      let sessions = lastData.sessions || [];
-      if (onlyOk) sessions = sessions.filter(s => s.ExitCode === 0);
-      if (q) {
-        sessions = sessions.filter(s =>
-          String(s.Target || '').toLowerCase().includes(q) ||
-          String(s.Model || '').toLowerCase().includes(q) ||
-          String(s.Timestamp || '').toLowerCase().includes(q)
-        );
-      }
-      document.getElementById('sessionsCountBadge').textContent = sessions.length;
-      if (!sessions.length) {
+      const sessions = lastData.sessions || [];
+      const verifs = lastData.verifications || [];
+      const findVerif = (target) => verifs.find(v => target && v.target && String(target).includes(String(v.target).split(' (')[0]));
+      const filtered = (() => {
+        let arr = sessions;
+        if (onlyOk) arr = arr.filter(s => s.ExitCode === 0);
+        if (q) {
+          arr = arr.filter(s =>
+            String(s.Target || '').toLowerCase().includes(q) ||
+            String(s.Model || '').toLowerCase().includes(q) ||
+            String(s.Timestamp || '').toLowerCase().includes(q)
+          );
+        }
+        return arr;
+      })();
+      document.getElementById('sessionsCountBadge').textContent = filtered.length;
+      if (!filtered.length) {
         document.getElementById('sessionsContainer').innerHTML = '<div class="empty">Eşleşen konuşma kaydı yok.</div>';
         return;
       }
       let sHtml = '<table><thead><tr><th>Zaman</th><th>Ödev / Doküman</th><th>Model</th><th>Çıkış</th><th>Süre</th><th>Token</th><th>İşlemler</th></tr></thead><tbody>';
-      sHtml += sessions.map(s => {
+      sHtml += filtered.map(s => {
         const okBadge = s.ExitCode === 0 ? '<span class="badge badge-green">0</span>' : `<span class="badge badge-red">${esc(s.ExitCode)}</span>`;
+        const vf = findVerif(s.Target);
+        const vfBadge = vf
+          ? (vf.status === 'verified'
+              ? '<button class="btn-sm" style="border-color:#aceebb; background:#dafbe1; color:#1a7f37;" onclick="showVerifDetail(this)" data-verif="' + esc(JSON.stringify(vf)) + '">✅ Hesap Doğrulandı</button>'
+              : '<button class="btn-sm warn" onclick="showVerifDetail(this)" data-verif="' + esc(JSON.stringify(vf)) + '">⚠️ Birim/Hesap Uyarısı</button>')
+          : '';
         const dur = s.DurationSec ? `${Math.round(s.DurationSec)} sn` : '—';
         const tok = s.TotalTokens ? Number(s.TotalTokens).toLocaleString('tr-TR') : '—';
         const cid = esc(s.ConversationId || '');
@@ -827,6 +891,7 @@
           <td style="white-space:nowrap;">${dur}</td>
           <td>${tok}</td>
           <td style="white-space:nowrap; display:flex; gap:5px; align-items:center;">
+            ${vfBadge}
             ${openFilesBtn}
             ${transcriptBtns}
             <button style="padding:3px 7px; font-size:11px;" title="CLI komutunu kopyala" onclick="copyCmd('${esc(s.ResumeCmd)}')">CLI</button>
@@ -1304,6 +1369,169 @@
       const qpath = btnEl?.dataset?.qpath || '';
       await postJson('/api/quarantine', { action, path: qpath }, btnEl, '⏳');
       refreshPhase3Panels();
+    }
+
+    let lastReviewRefreshAt = 0;
+
+    function updatePhase4Indicators(data) {
+      const courses = data.courses || [];
+      ['studyAidCourse', 'dlCourse'].forEach(selId => {
+        const sel = document.getElementById(selId);
+        if (!sel) return;
+        const curVal = sel.value;
+        if (sel.options.length !== courses.length) {
+          sel.innerHTML = courses.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+          if (curVal && courses.includes(curVal)) sel.value = curVal;
+        }
+      });
+
+      const dls = data.deadlines || [];
+      const dlBadge = document.getElementById('deadlinesBadge');
+      if (dlBadge) {
+        const urg = Number(data.urgentDeadlinesCount || 0);
+        dlBadge.textContent = urg > 0 ? `${urg} Acil / ${dls.length}` : `${dls.length}`;
+        dlBadge.className = urg > 0 ? 'badge badge-red' : 'badge badge-muted';
+      }
+      renderDeadlines(dls);
+
+      const revCount = Number(data.reviewPendingCount || 0);
+      const revBadge = document.getElementById('reviewCountBadge');
+      if (revBadge) {
+        revBadge.textContent = revCount;
+        revBadge.className = revCount > 0 ? 'badge badge-yellow' : 'badge badge-muted';
+      }
+      if (Date.now() - lastReviewRefreshAt > 9000) {
+        refreshReviewQueue();
+      }
+    }
+
+    function renderDeadlines(list) {
+      const box = document.getElementById('deadlinesBox');
+      if (!box) return;
+      if (!list || !list.length) {
+        box.innerHTML = '<div class="empty">Kayıtlı teslim tarihi yok.</div>';
+        return;
+      }
+      let html = '<table><thead><tr><th>Ders</th><th>Başlık</th><th>Tarih</th><th>Kalan</th><th></th></tr></thead><tbody>';
+      html += list.map(d => {
+        const rem = d.hours_remaining !== undefined ? `${d.hours_remaining} sa` : '—';
+        const badge = d.overdue
+          ? `<span class="badge badge-red">Gecikti</span>`
+          : (d.urgent ? `<span class="badge badge-yellow">${esc(rem)}</span>` : `<span class="badge badge-muted">${esc(rem)}</span>`);
+        const delBtn = d.source === 'json'
+          ? `<button class="btn-sm danger" onclick="deleteDeadlineItem('${esc(d.id)}')">✕</button>`
+          : '';
+        return `<tr><td><strong>${esc(d.course)}</strong></td><td>${esc(d.title)}</td><td style="white-space:nowrap;">${esc((d.due_iso || '').replace('T', ' ').slice(0, 16))}</td><td>${badge}</td><td>${delBtn}</td></tr>`;
+      }).join('');
+      html += '</tbody></table>';
+      box.innerHTML = html;
+    }
+
+    async function addDeadlineItem() {
+      const course = document.getElementById('dlCourse')?.value || '';
+      const title = (document.getElementById('dlTitle')?.value || '').trim();
+      const due = document.getElementById('dlDue')?.value || '';
+      if (!title || !due) {
+        showToast('Başlık ve tarih giriniz.', true);
+        return;
+      }
+      const res = await postJson('/api/deadlines', { action: 'add', course, title, due_iso: due });
+      if (res && res.ok) {
+        document.getElementById('dlTitle').value = '';
+      }
+    }
+
+    async function deleteDeadlineItem(id) {
+      await postJson('/api/deadlines', { action: 'delete', id });
+    }
+
+    async function runKnowledgeSearch() {
+      const q = (document.getElementById('ftsQueryInput')?.value || '').trim();
+      const box = document.getElementById('ftsResultsBox');
+      if (!q || !box) return;
+      box.innerHTML = '<div class="empty">Aranıyor...</div>';
+      try {
+        const res = await fetch('/api/search?q=' + encodeURIComponent(q) + '&top=6');
+        const data = await res.json();
+        const items = data.results || [];
+        if (!items.length) {
+          box.innerHTML = '<div class="empty">Eşleşen bilgi parçası bulunamadı.</div>';
+          return;
+        }
+        box.innerHTML = items.map(it => `
+          <div class="msg-card" style="margin-bottom:8px; padding:10px 12px;">
+            <div style="display:flex; justify-content:space-between; gap:8px;">
+              <strong>${esc(it.course || 'Genel')} • ${esc(it.section_title || '')}</strong>
+              <code style="font-size:11px;">${esc(it.rel_path || '')}</code>
+            </div>
+            <div style="font-size:12px; color:var(--muted); margin-top:4px;">${esc(it.snippet || it.content || '')}</div>
+          </div>
+        `).join('');
+      } catch (e) {
+        box.innerHTML = `<div class="empty">Arama hatası: ${esc(e)}</div>`;
+      }
+    }
+
+    async function genStudyAid(kind, btnEl) {
+      const course = document.getElementById('studyAidCourse')?.value || '';
+      if (!course) { showToast('Ders seçiniz.', true); return; }
+      await postJson('/api/study-aid', { course, kind }, btnEl, '⏳ Üretiliyor...');
+    }
+
+    async function refreshReviewQueue() {
+      lastReviewRefreshAt = Date.now();
+      const el = document.getElementById('reviewQueueContainer');
+      if (!el) return;
+      try {
+        const res = await fetch('/api/review');
+        const d = await res.json();
+        const items = d.items || [];
+        if (!items.length) {
+          el.innerHTML = '<div class="empty">İnceleme bekleyen belirsiz/bulanık dosya yok.</div>';
+          return;
+        }
+        const courses = (lastData && lastData.courses) || [];
+        el.innerHTML = items.map((it, idx) => {
+          const preview = it.reviewType === 'image'
+            ? `<img src="/api/raw-file?path=${encodeURIComponent(it.path)}" style="max-width:220px; max-height:140px; border-radius:6px; border:1px solid var(--border);" />`
+            : `<button class="btn-sm" onclick="window.open('/api/raw-file?path=${encodeURIComponent(it.path)}','_blank')">🌐 Dosyayı Önizle</button>`;
+          const opts = courses.map(c => `<option value="${esc(c)}" ${c === it.predictedCourse ? 'selected' : ''}>${esc(c)}</option>`).join('');
+          return `<div class="msg-card" style="display:flex; gap:14px; align-items:center; justify-content:space-between; margin-bottom:8px; flex-wrap:wrap;">
+            <div>${preview}</div>
+            <div style="flex:1; min-width:220px;">
+              <div><strong>${esc(it.fileName)}</strong> <span class="badge badge-yellow">Güven: ${esc(it.confidence ?? '?')}</span></div>
+              <div style="font-size:12px; color:var(--muted); margin-top:4px;">Neden: ${esc(it.reason || 'Düşük güven / belirsiz')} • Boyut: ${esc(it.sizeKB)} KB</div>
+              <div style="margin-top:8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="revCourse_${idx}" class="filter-input" style="min-width:110px;">${opts}</select>
+                <button class="btn-sm primary" onclick="reviewAction('approve', this, ${idx})" data-rpath="${esc(it.path)}">✅ Onayla ve İşle</button>
+                <button class="btn-sm danger" onclick="reviewAction('discard', this, ${idx})" data-rpath="${esc(it.path)}">❌ Yoksay</button>
+              </div>
+            </div>
+          </div>`;
+        }).join('');
+      } catch (e) {
+        el.innerHTML = `<div class="empty">İnceleme kuyruğu alınamadı: ${esc(e)}</div>`;
+      }
+    }
+
+    async function reviewAction(action, btnEl, idx) {
+      const filePath = btnEl?.dataset?.rpath || '';
+      const course = document.getElementById('revCourse_' + idx)?.value || '';
+      await postJson('/api/review/approve', { action, path: filePath, course }, btnEl, '⏳');
+      refreshReviewQueue();
+    }
+
+    function showVerifDetail(btnEl) {
+      try {
+        const vf = JSON.parse(btnEl.dataset.verif || '{}');
+        document.getElementById('fvTitle').textContent = `Sayısal Doğrulama: ${vf.target || ''}`;
+        document.getElementById('fvMeta').textContent = `Durum: ${vf.status || ''} • Zaman: ${vf.timestamp || ''}`;
+        document.getElementById('fvContent').textContent = JSON.stringify(vf, null, 2);
+        currentFileViewer = null;
+        document.getElementById('fileViewerModal').classList.add('open');
+      } catch (e) {
+        showToast('Doğrulama detayı okunamadı.', true);
+      }
     }
 
     fetchStatus(true);

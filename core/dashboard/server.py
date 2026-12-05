@@ -24,6 +24,7 @@ APP_DIR = Path(__file__).resolve().parent
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 import phase3_api
+import phase4_api
 
 CORE_ROOT = APP_DIR.parent.parent
 ORCHESTRATOR_DIR = CORE_ROOT / "core" / "orchestrator"
@@ -669,11 +670,17 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
     quarantine_info = phase3_api.list_quarantine(ROOT_DIR, SCRIPTS_DIR)
     active_quarantine = [q for q in quarantine_info.get("items", []) if q.get("status") == "quarantined"]
     ready_staging = [s for s in staging_info.get("items", []) if s.get("status") == "ready_for_approval"]
+    reviews_info = phase4_api.list_reviews(ROOT_DIR, SCRIPTS_DIR)
+    verifications = phase4_api.list_verifications(SCRIPTS_DIR)
+    _, deadlines_info = phase4_api.get_or_update_deadlines(ROOT_DIR, SCRIPTS_DIR, None)
+    deadlines_list = deadlines_info.get("deadlines", []) if isinstance(deadlines_info, dict) else []
+    urgent_deadlines = [d for d in deadlines_list if d.get("urgent")]
 
     return {
         "title": TITLE,
         "taskPrefix": TASK_PREFIX,
         "workspaceName": ROOT_DIR.name,
+        "courses": COURSES,
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "desktop": desk_name,
         "interactiveDesktop": ok_desk,
@@ -689,6 +696,10 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "stagingPendingCount": len(ready_staging),
         "stagingRequireApproval": bool(staging_info.get("requireApproval", False)),
         "quarantineCount": len(active_quarantine),
+        "reviewPendingCount": len(reviews_info.get("items", [])),
+        "verifications": verifications,
+        "deadlines": deadlines_list,
+        "urgentDeadlinesCount": len(urgent_deadlines),
         "sessions": recent_sessions,
         "logs": {
             "izleyici": _tail_lines(LOG_PATH, 80),
@@ -1673,6 +1684,19 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send_json(code, res)
         elif req_path == "/api/quarantine":
             self._send_json(200, phase3_api.list_quarantine(ROOT_DIR, SCRIPTS_DIR))
+        elif req_path == "/api/review":
+            self._send_json(200, phase4_api.list_reviews(ROOT_DIR, SCRIPTS_DIR))
+        elif req_path == "/api/search":
+            qs = parse_qs(parsed_url.query)
+            q_str = (qs.get("q") or [""])[0].strip()
+            c_str = (qs.get("course") or [""])[0].strip()
+            top_raw = (qs.get("top") or ["8"])[0].strip()
+            top_n = int(top_raw) if top_raw.isdigit() else 8
+            code, res = phase4_api.search_knowledge(ROOT_DIR, q_str, course=c_str, top=top_n)
+            self._send_json(code, res)
+        elif req_path == "/api/deadlines":
+            code, res = phase4_api.get_or_update_deadlines(ROOT_DIR, SCRIPTS_DIR, None)
+            self._send_json(code, res)
         elif req_path == "/api/conversation":
             qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
@@ -1748,6 +1772,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/staging/commit",
             "/api/git/revert",
             "/api/quarantine",
+            "/api/review/approve",
+            "/api/deadlines",
+            "/api/study-aid",
         ):
             self.send_error(404, "Not Found")
             return
@@ -1755,6 +1782,26 @@ class PanelHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
         if body is None:
             self._send_json(400, {"ok": False, "message": "Geçersiz JSON"})
+            return
+
+        if req_path == "/api/review/approve":
+            code, res = phase4_api.approve_or_discard_review(ROOT_DIR, SCRIPTS_DIR, COURSES, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"review/approve: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/deadlines":
+            code, res = phase4_api.get_or_update_deadlines(ROOT_DIR, SCRIPTS_DIR, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"deadlines: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/study-aid":
+            c_name = str(body.get("course", "")).strip()
+            kind = str(body.get("kind", "formula")).strip()
+            code, res = phase4_api.generate_study_aid(ROOT_DIR, c_name, kind)
+            panel_log("OK" if res.get("ok") else "HATA", f"study-aid: {res.get('message', res.get('out_path', ''))}")
+            self._send_json(code, res)
             return
 
         if req_path == "/api/staging/commit":

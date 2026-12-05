@@ -1192,6 +1192,67 @@ function Sync-MarkItDownCache([int]$MaxPdfPerRun = 8) {
             $pdfDone++
         }
     }
+
+    # Optional audio transcription (.m4a, .mp3, .mp4, .wav) via faster-whisper if installed
+    $audioScript = Join-Path $PSScriptRoot "audio_transcriber.py"
+    if (Test-Path -LiteralPath $audioScript) {
+        foreach ($c in $Courses) {
+            $pendingDir = Join-Path $RootDir "$c\00_Ham_Materyaller\Islenmeyi_Bekleyenler"
+            if (-not (Test-Path -LiteralPath $pendingDir)) { continue }
+            Get-ChildItem -Recurse -File -Path $pendingDir -ErrorAction SilentlyContinue | Where-Object {
+                $_.Extension.ToLower() -in @(".m4a", ".mp3", ".mp4", ".wav")
+            } | ForEach-Object {
+                if (Assert-SyncStableOrRecord $c $_) {
+                    $null = & python $audioScript transcribe --file "$($_.FullName)" --workspace "$RootDir" --course $c 2>$null
+                }
+            }
+        }
+    }
+}
+
+function Sync-KnowledgeIndex {
+    $idxScript = Join-Path $PSScriptRoot "knowledge_index.py"
+    if (-not (Test-Path -LiteralPath $idxScript)) { return }
+    try {
+        $null = & python $idxScript sync --workspace "$RootDir" 2>$null
+    } catch { }
+}
+
+function Get-FtsKnowledgeHint([string]$QueryText, [string]$CourseName) {
+    $idxScript = Join-Path $PSScriptRoot "knowledge_index.py"
+    if (-not (Test-Path -LiteralPath $idxScript)) { return "" }
+    if ([string]::IsNullOrWhiteSpace($QueryText)) { return "" }
+    try {
+        $raw = & python $idxScript query --workspace "$RootDir" --q "$QueryText" --course "$CourseName" --top 4 --json 2>$null
+        if (-not $raw) { return "" }
+        $parsed = ($raw -join "`n") | ConvertFrom-Json
+        $chunks = @($parsed.results)
+        if ($chunks.Count -eq 0) { return "" }
+        $hints = @()
+        foreach ($ch in $chunks) {
+            $hints += "- [$($ch.rel_path) :: $($ch.section_title)] $($ch.snippet)"
+        }
+        return "`n[FTS5 ILGILI BILGI PARCALARI]:`n" + ($hints -join "`n")
+    } catch {
+        return ""
+    }
+}
+
+function Get-UrgentDeadlineCourses {
+    $dlScript = Join-Path $PSScriptRoot "deadline_manager.py"
+    $urgentCourses = @{}
+    if (-not (Test-Path -LiteralPath $dlScript)) { return $urgentCourses }
+    try {
+        $raw = & python $dlScript list --workspace "$RootDir" --state-dir "$ScriptDir" --urgent-hours 72 --json 2>$null
+        if (-not $raw) { return $urgentCourses }
+        $parsed = ($raw -join "`n") | ConvertFrom-Json
+        foreach ($d in @($parsed.deadlines)) {
+            if (($d.urgent -eq $true) -and $d.course) {
+                $urgentCourses[[string]$d.course] = $true
+            }
+        }
+    } catch { }
+    return $urgentCourses
 }
 
 function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
@@ -1228,6 +1289,23 @@ function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
         $courseLabel = if ($item.Course) { $item.Course } else { "Belirsiz (Kok Dizin)" }
         $triageScope = if ($item.Course) { $item.Course } else { "Root" }
         if (-not (Assert-SyncStableOrRecord $triageScope $f)) { continue }
+
+        # Faz 4 pre-screen: blurry/tiny/low-contrast images or unknown/low-confidence items -> _Inceleme_Gerekli
+        $reviewScript = Join-Path $PSScriptRoot "review_router.py"
+        if ((Test-Path -LiteralPath $reviewScript) -and ($ImageExts -contains $f.Extension.ToLower())) {
+            try {
+                $confArg = if ($item.Course) { "0.85" } else { "0.50" }
+                $revRaw = & python $reviewScript check --file "$($f.FullName)" --workspace "$RootDir" --state-dir "$ScriptDir" --confidence $confArg --course "$($item.Course)" --move 2>$null
+                if ($revRaw) {
+                    $revObj = ($revRaw -join "`n") | ConvertFrom-Json
+                    if ($revObj.needs_review -eq $true) {
+                        Write-Log "[INCELEME_GEREKLI_YONLENDIRILDI] $courseLabel / $($f.Name) -> $($revObj.reasons -join ', ')"
+                        continue
+                    }
+                }
+            } catch { }
+        }
+
         Set-FileStatusEntry $triageScope $f "Processing" "Media/scattered triage"
         Save-FileStatuses
         $triageHint  = Get-SidecarPromptHint $f $triageScope "Triage"
@@ -1585,6 +1663,7 @@ function Sync-RawMaterialFolders {
     }
 
     Sync-MarkItDownCache 8
+    Sync-KnowledgeIndex
     Save-FileStatuses
 }
 
@@ -1603,6 +1682,7 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
     if (-not $mdDone) {
         if (Test-PauseRequested) { return $false }
         $hwHint = Get-SidecarPromptHint $TargetFile $CourseName "Homework"
+        $ftsHint = Get-FtsKnowledgeHint $base $CourseName
         $matlabCmdHint = if ($MatlabExe) { "$MatlabExe -batch" } else { "matlab -batch" }
         $hwJob = New-StagingJob -Config $Cfg -Course $CourseName -JobType "Homework" -TargetName $TargetFile.Name -Outputs @(
             [PSCustomObject]@{ staged_path = (Join-Path ".agent\staging" "temp"); final_path = $mdPath }
@@ -1610,7 +1690,8 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
         $stagedMdPath = Join-Path $hwJob.staging_dir "$base.md"
         $hwJob.outputs[0].staged_path = $stagedMdPath
         $hwJob | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $hwJob.manifest_path -Encoding UTF8
-        $p1 = "$Label tespit edildi: $($TargetFile.FullName). '$SkillSolverPath' kurallarini uygula. Sadece $CourseName\01_Konu_Anlatimlari, $CourseName\02_Odev_Cozumleri (onceki odevlere atif varsa) ve 00_Ham_Materyaller kaynaklarina dayanarak sorulari soru soru ve alt sistemleri sistem sistem (parca parca bolmeden, butunluklu sekilde) coz ve sonucu gecici staging dosyasi olan $stagedMdPath yoluna yazip sonuna <!-- TAMAMLANDI --> ekle. AI oldugu belli olan meta-uyari kutulari, 'Kaynaklar' listesi, 'ExitCode' gibi ifadeler ve yapay sablon basliklari KULLANMA; gercek ogrenci diliyle yaz. EGER odevde MATLAB kodu/simulasyon/grafik isteniyorsa Python/matplotlib ile taklit ETME; .m dosyalarini otomasyon/gizli pencere/export satirlari ve AI yorumlari olmadan sade ogrenci kodu olarak $odevDir\matlab\ altina yaz, disaridan yerel MATLAB ($matlabCmdHint) ile sararak calistirip 300 dpi PNG figurleri $odevDir\grafikler\ altina uret, gercek sayisal ciktilari, figur yollarini ve tam MATLAB kodunu $stagedMdPath icine eksiksiz ekle. BU ASAMADA KESINLIKLE .tex olusturma ve pdflatex calistirma." + $hwHint
+        $verifyPyPath = Join-Path $odevDir "dogrulama.py"
+        $p1 = "$Label tespit edildi: $($TargetFile.FullName). '$SkillSolverPath' kurallarini uygula. Sadece $CourseName\01_Konu_Anlatimlari, $CourseName\02_Odev_Cozumleri (onceki odevlere atif varsa) ve 00_Ham_Materyaller kaynaklarina dayanarak sorulari soru soru ve alt sistemleri sistem sistem (parca parca bolmeden, butunluklu sekilde) coz ve sonucu gecici staging dosyasi olan $stagedMdPath yoluna yazip sonuna <!-- TAMAMLANDI --> ekle. Sayisal hesaplamalar varsa pint (birim tutarliligi) ve sympy/numpy ile $verifyPyPath dogrulama betigini de yaz. AI oldugu belli olan meta-uyari kutulari, 'Kaynaklar' listesi, 'ExitCode' gibi ifadeler ve yapay sablon basliklari KULLANMA; gercek ogrenci diliyle yaz. EGER odevde MATLAB kodu/simulasyon/grafik isteniyorsa Python/matplotlib ile taklit ETME; .m dosyalarini otomasyon/gizli pencere/export satirlari ve AI yorumlari olmadan sade ogrenci kodu olarak $odevDir\matlab\ altina yaz, disaridan yerel MATLAB ($matlabCmdHint) ile sararak calistirip 300 dpi PNG figurleri $odevDir\grafikler\ altina uret, gercek sayisal ciktilari, figur yollarini ve tam MATLAB kodunu $stagedMdPath icine eksiksiz ekle. BU ASAMADA KESINLIKLE .tex olusturma ve pdflatex calistirma." + $hwHint + $ftsHint
         $script:ActiveStagingDir = $hwJob.staging_dir
         try {
             [void](Invoke-HomeworkBrainAgy $p1 "$CourseName / $($TargetFile.Name) (Asama 1 Cozum)")
@@ -1624,6 +1705,11 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
             Write-Log "[STAGING_ONAY_BEKLIYOR] $CourseName / $($TargetFile.Name) ($($hwJob.job_id))"
         }
         $mdDone = (Test-Path -LiteralPath $mdPath) -and ((Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8) -match "<!--\s*TAMAMLANDI\s*-->")
+        $verifierPy = Join-Path $PSScriptRoot "numeric_verifier.py"
+        if ($mdDone -and (Test-Path -LiteralPath $verifyPyPath) -and (Test-Path -LiteralPath $verifierPy)) {
+            $null = & python $verifierPy verify-script --script "$verifyPyPath" --md "$mdPath" --state-dir "$ScriptDir" --target "$CourseName / $($TargetFile.Name)" --allow-warn 2>$null
+            Write-Log "[SAYISAL_DOGRULAMA_TAMAMLANDI] $CourseName / $($TargetFile.Name)"
+        }
     }
 
     if ($mdDone -and (-not (Has-CompletedPdf $CourseName $base))) {
@@ -2009,6 +2095,7 @@ function Update-PriorityQueue([int]$Minutes) {
     }
 
     $qSettings = Get-QueueSettings
+    $urgentCourses = Get-UrgentDeadlineCourses
     $preservedStatuses = [ordered]@{}
     foreach ($k in $script:FileStatusMap.Keys) {
         $st = $script:FileStatusMap[$k].status
@@ -2047,7 +2134,8 @@ function Update-PriorityQueue([int]$Minutes) {
             $isPinned   = ($qSettings.Pinned -contains $key)
             $isDeferred = ($qSettings.Deferred -contains $key)
             $isUrgentTg = ($qSettings.UrgentTelegram -contains $key)
-            $isUrgent   = $isPinned -or $isUrgentTg
+            $isUrgentDl = $urgentCourses.ContainsKey($c)
+            $isUrgent   = $isPinned -or $isUrgentTg -or $isUrgentDl
             $isFresh    = ($f.CreationTime -ge $cutoff) -or ($f.LastWriteTime -ge $cutoff) -or $prevNewMap.ContainsKey($key)
             $isOdev     = ($f.BaseName -match $HomeworkPattern) -or ($f.BaseName -match $ProjectSkipPattern)
             $tier = if ($isFresh -and (-not $isOdev)) { "1_Yeni_Konu" }
@@ -2380,6 +2468,7 @@ try {
 finally {
     if ($script:LockAcquired) {
         try { Sync-RawMaterialFolders } catch { }
+        try { Sync-KnowledgeIndex } catch { }
         try { [void](Update-PriorityQueue $WindowMinutes) } catch { }
         try {
             $mapScript = Join-Path $PSScriptRoot "map-generator.ps1"

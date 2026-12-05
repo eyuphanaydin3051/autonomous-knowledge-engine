@@ -31,5 +31,11 @@ description: Ödev, problem seti, quiz ve sınav sorularını ders notlarındaki
    - **Markdown (`.md`) İçeriği:**
      - Sayısal sonuçları ilgili alt başlık altına ekle, üretilen her figüre `![Şekil X: ...](grafikler/<dosya_adi>.png)` biçiminde atıf yap ve fiziksel yorumunu yaz.
      - Çalıştırılıp doğrulanmış **tam MATLAB kodunu** (kısaltmadan) ` ```matlab ... ``` ` bloğu içinde Ek (Appendix) bölümüne ekle.
-5. Çıktıyı ilgili dersin altındaki `02_Odev_Cozumleri/<DOSYA_ADI>/<DOSYA_ADI>.md` dosyasına yaz.
-6. Tüm sorular eksiksiz çözüldüğünde (ve varsa tüm MATLAB scriptleri çalışıp figürler doğrulandığında) dosyanın en son satırına `<!-- TAMAMLANDI -->` etiketini ekle.
+5. **Python (`pint` + `sympy`/`numpy`) Sayısal ve Birim Doğrulama Kuralı (Zorunlu):**
+   - Sayısal hesaplama veya birim dönüşümü içeren tüm mühendislik/fen problemlerinde, çözüm adımlarını bağımsız olarak denetlemek için çözüm dosyasının yanına bir `dogrulama.py` eşlik betiği oluştur (`<DERS>\02_Odev_Cozumleri\<DOSYA_ADI>\dogrulama.py`).
+   - `dogrulama.py` içinde `pint` ile tüm fiziksel büyüklüklerin boyutsal/birim tutarlılığını (`DimensionalityError` üretmeyecek şekilde), `sympy` ve/veya `numpy` ile de denklem çözümlerini ve sayısal sonuçları bağımsız olarak doğrula (isteğe bağlı olarak `VERIFICATION_JSON: {"status": "verified", "checks": [...]}` satırı basabilirsin).
+   - Çözümü yazdıktan sonra `python <ENGINE_ROOT>/core/orchestrator/numeric_verifier.py verify-script --script "<DOGRULAMA_PY_YOLU>" --md "<COZUM_MD_YOLU>" --state-dir "<ENGINE_ROOT>/core/orchestrator"` komutunu çalıştır (`--allow-warn` kullanmadan önce hatayı düzeltmeye çalış).
+   - Eğer `unit_warning` veya `mismatch` saptanırsa ilgili denklem/birim hatasını düzeltip betiği yeniden çalıştır; çözülemeyen bir uyuşmazlık kalırsa `numeric_verifier.py` tarafından eklenen `<!-- DOGRULAMA_UYARISI: ... -->` etiketini silme ve kullanıcı incelemesi için görünür bırak.
+   - `dogrulama.py` içeriğini veya doğrulama loglarını öğrenci çözüm metnine (`<DOSYA_ADI>.md`) yapıştırma.
+6. Çıktıyı ilgili dersin altındaki `02_Odev_Cozumleri/<DOSYA_ADI>/<DOSYA_ADI>.md` dosyasına yaz.
+7. Tüm sorular eksiksiz çözüldüğünde (ve varsa tüm MATLAB scriptleri ile `dogrulama.py` kontrolleri tamamlandığında) dosyanın en son satırına `<!-- TAMAMLANDI -->` etiketini ekle (uyarı varsa `<!-- DOGRULAMA_UYARISI: ... -->` satırı `<!-- TAMAMLANDI -->` öncesinde yer alır).
