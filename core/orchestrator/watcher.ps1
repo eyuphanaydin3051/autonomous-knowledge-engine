@@ -12,12 +12,17 @@ param(
 
     [int]$WindowMinutes = 45,
 
-    [switch]$VerifySync
+    [switch]$VerifySync,
+
+    [switch]$DryRun,
+
+    [switch]$NoExecute
 )
 
 $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "config-loader.ps1")
 . (Join-Path $PSScriptRoot "security-isolation.ps1")
+. (Join-Path $PSScriptRoot "notifications-telemetry.ps1")
 
 $Cfg = Get-AkeConfig -ConfigPath $ConfigPath
 $Ws  = $Cfg.Workspace
@@ -75,6 +80,8 @@ $script:SyncPendingThisRun    = @{}
 $script:VerifiedStableThisRun = @{}
 $script:PauseLogged           = $false
 $script:ActiveStagingDir      = ""
+$script:CurrentTelemetrySkill = ""
+$script:CurrentFallbackUsed   = $false
 
 $Courses = @()
 if ($Ws.courses) { $Courses = @($Ws.courses | ForEach-Object { [string]$_ }) }
@@ -136,36 +143,50 @@ function Test-IsExamPackFile([System.IO.FileInfo]$FileInfo) {
     return $false
 }
 
+function Clear-StaleWatcherLock(
+    [string]$TargetLockFile = $LockFile,
+    [int]$TtlMinutes = $LockTtlMin
+) {
+    if (-not (Test-Path -LiteralPath $TargetLockFile)) {
+        return [PSCustomObject]@{ hadLock = $false; cleared = $false; alive = $false; pid = 0 }
+    }
+    $rawLock = ""
+    try { $rawLock = (Get-Content -LiteralPath $TargetLockFile -Raw -Encoding UTF8).Trim() } catch { $rawLock = "" }
+    $lockedPid = 0
+    if ($rawLock -match "PID[:=]\s*(\d+)") {
+        $lockedPid = [int]$matches[1]
+    } elseif ($rawLock -match "^\d+$") {
+        $lockedPid = [int]$rawLock
+    }
+    $procAlive = $false
+    if ($lockedPid -gt 0) {
+        $proc = Get-Process -Id $lockedPid -ErrorAction SilentlyContinue
+        if ($proc -and ($proc.ProcessName -match "powershell|pwsh")) {
+            $procAlive = $true
+        }
+    }
+    $age = (Get-Date) - (Get-Item -LiteralPath $TargetLockFile).LastWriteTime
+    if ($rawLock -match "Started[:=]\s*([^|\r\n]+)") {
+        try {
+            $parsedStart = [datetime]::Parse($matches[1].Trim())
+            $age = (Get-Date) - $parsedStart
+        } catch { }
+    }
+    if ($procAlive -and ($age.TotalMinutes -lt $TtlMinutes)) {
+        return [PSCustomObject]@{ hadLock = $true; cleared = $false; alive = $true; pid = $lockedPid }
+    }
+    Remove-Item -LiteralPath $TargetLockFile -Force -ErrorAction SilentlyContinue
+    return [PSCustomObject]@{ hadLock = $true; cleared = $true; alive = $procAlive; pid = $lockedPid }
+}
+
 function Acquire-Lock {
-    if (Test-Path -LiteralPath $LockFile) {
-        $rawLock = ""
-        try { $rawLock = (Get-Content -LiteralPath $LockFile -Raw -Encoding UTF8).Trim() } catch { $rawLock = "" }
-        $lockedPid = 0
-        if ($rawLock -match "PID[:=]\s*(\d+)") {
-            $lockedPid = [int]$matches[1]
-        } elseif ($rawLock -match "^\d+$") {
-            $lockedPid = [int]$rawLock
-        }
-        $procAlive = $false
-        if ($lockedPid -gt 0) {
-            $proc = Get-Process -Id $lockedPid -ErrorAction SilentlyContinue
-            if ($proc -and ($proc.ProcessName -match "powershell|pwsh")) {
-                $procAlive = $true
-            }
-        }
-        $age = (Get-Date) - (Get-Item -LiteralPath $LockFile).LastWriteTime
-        if ($rawLock -match "Started[:=]\s*([^|\r\n]+)") {
-            try {
-                $parsedStart = [datetime]::Parse($matches[1].Trim())
-                $age = (Get-Date) - $parsedStart
-            } catch { }
-        }
-        if ($procAlive -and ($age.TotalMinutes -lt $LockTtlMin)) {
-            Write-Log "Baska bir agy islemi devam ediyor (lock aktif, PID: $lockedPid), atlaniyor."
-            return $false
-        }
-        Write-Log "[BAYAT_KILIT_TEMIZLENDI] Onceki surec (PID: $lockedPid) artik calismiyor veya suresi doldu; kilit sifirlandi."
-        Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
+    $lockCheck = Clear-StaleWatcherLock -TargetLockFile $LockFile -TtlMinutes $LockTtlMin
+    if ($lockCheck.hadLock -and (-not $lockCheck.cleared)) {
+        Write-Log "Baska bir agy islemi devam ediyor (lock aktif, PID: $($lockCheck.pid)), atlaniyor."
+        return $false
+    }
+    if ($lockCheck.cleared) {
+        Write-Log "[BAYAT_KILIT_TEMIZLENDI] Onceki surec (PID: $($lockCheck.pid)) artik calismiyor veya suresi doldu; kilit sifirlandi."
     }
     $lockPayload = "PID=$PID|Mode=$Mode|Started=$((Get-Date).ToString('o'))"
     Set-Content -Path $LockFile -Value $lockPayload -Encoding UTF8
@@ -442,6 +463,8 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     $errLogFile = Join-Path $ScriptDir "canli-hata.log"
     $safePrompt = '"' + (($PromptText -replace "`r?`n", " ") -replace '"', '\"') + '"'
     $resumeId = Get-LastSessionId $TargetDesc $Model
+    $telemetrySkill = if ($script:CurrentTelemetrySkill) { $script:CurrentTelemetrySkill } else { $Mode }
+    $agyTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         $argStr = "-p $safePrompt --model $Model --output-format json --dangerously-skip-permissions"
@@ -505,7 +528,11 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         }
 
         Write-Log "agy tamamlandi (ExitCode: $code) | Hedef: $TargetDesc"
-        if ($code -eq 0) { return $true }
+        if ($code -eq 0) {
+            $agyTimer.Stop()
+            Write-AkeTelemetry -Config $Cfg -Course $Course -Skill $telemetrySkill -Model $Model -FallbackUsed ([bool]$script:CurrentFallbackUsed) -DurationSec $agyTimer.Elapsed.TotalSeconds -PdfRetries 0 -Status "success" -Target $TargetDesc
+            return $true
+        }
 
         $errText = ""
         if (Test-Path -LiteralPath $errLogFile) {
@@ -525,10 +552,14 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
                 continue
             }
             Write-Log "[BAGLANTI_YOK] Internet gelmedi, islem iptal edildi -> $TargetDesc"
+            $agyTimer.Stop()
+            Write-AkeTelemetry -Config $Cfg -Course $Course -Skill $telemetrySkill -Model $Model -FallbackUsed ([bool]$script:CurrentFallbackUsed) -DurationSec $agyTimer.Elapsed.TotalSeconds -PdfRetries 0 -Status "failed" -Target $TargetDesc
             return $false
         }
         break
     }
+    $agyTimer.Stop()
+    Write-AkeTelemetry -Config $Cfg -Course $Course -Skill $telemetrySkill -Model $Model -FallbackUsed ([bool]$script:CurrentFallbackUsed) -DurationSec $agyTimer.Elapsed.TotalSeconds -PdfRetries 0 -Status "failed" -Target $TargetDesc
     return $false
 }
 
@@ -780,40 +811,49 @@ function Invoke-GeminiWithExternalFallbacks(
     [int]$TimeoutMinutes = 45,
     [string]$RetryTagOnGpt = ""
 ) {
-    if (-not (Test-GeminiQuotaPaused)) {
-        if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
-            return $true
-        }
-        if (-not (Test-InternetConnection)) {
-            Write-Log "[BAGLANTI_YOK] Internet olmadigi icin yedek modele gecilmedi -> $TargetDesc"
-            return $false
-        }
-        if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
-            return $false
-        }
-        Set-GeminiQuotaPauseFromLog
-        Write-Log "UYARI: $PrimaryGemini basarisiz oldu (ortak Gemini kotasi/hata); yedek zincire geciliyor -> Hedef: $TargetDesc"
-    } else {
-        Write-Log "[GEMINI_KOTA_PAS] Ortak Gemini kotasi beklemede ($PrimaryGemini atlandi); dogrudan yedek modelle baslatiliyor -> Hedef: $TargetDesc"
-    }
-
-    foreach ($fb in $ExternalFallbacks) {
-        if (Invoke-Agy $fb $PromptText $TargetDesc $TimeoutMinutes) {
-            if (($fb -like "gpt-oss*") -and (-not [string]::IsNullOrWhiteSpace($RetryTagOnGpt))) {
-                Add-AuditRetryRecord $RetryTagOnGpt
+    $prevFallback = $script:CurrentFallbackUsed
+    try {
+        $script:CurrentFallbackUsed = $false
+        if (-not (Test-GeminiQuotaPaused)) {
+            if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
+                return $true
             }
-            return $true
+            if (-not (Test-InternetConnection)) {
+                Write-Log "[BAGLANTI_YOK] Internet olmadigi icin yedek modele gecilmedi -> $TargetDesc"
+                return $false
+            }
+            if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
+                return $false
+            }
+            Set-GeminiQuotaPauseFromLog
+            Write-Log "UYARI: $PrimaryGemini basarisiz oldu (ortak Gemini kotasi/hata); yedek zincire geciliyor -> Hedef: $TargetDesc"
+        } else {
+            Write-Log "[GEMINI_KOTA_PAS] Ortak Gemini kotasi beklemede ($PrimaryGemini atlandi); dogrudan yedek modelle baslatiliyor -> Hedef: $TargetDesc"
         }
-        if (-not (Test-InternetConnection)) {
-            Write-Log "[BAGLANTI_YOK] Internet olmadigi icin sonraki yedege gecilmedi -> $TargetDesc"
-            return $false
+
+        $script:CurrentFallbackUsed = $true
+        foreach ($fb in $ExternalFallbacks) {
+            if (Invoke-Agy $fb $PromptText $TargetDesc $TimeoutMinutes) {
+                if (($fb -like "gpt-oss*") -and (-not [string]::IsNullOrWhiteSpace($RetryTagOnGpt))) {
+                    Add-AuditRetryRecord $RetryTagOnGpt
+                }
+                return $true
+            }
+            if (-not (Test-InternetConnection)) {
+                Write-Log "[BAGLANTI_YOK] Internet olmadigi icin sonraki yedege gecilmedi -> $TargetDesc"
+                return $false
+            }
+            if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
+                return $false
+            }
+            Write-Log "UYARI: Yedek model $fb basarisiz oldu, sonraki modele geciliyor -> Hedef: $TargetDesc"
         }
-        if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
-            return $false
-        }
-        Write-Log "UYARI: Yedek model $fb basarisiz oldu, sonraki modele geciliyor -> Hedef: $TargetDesc"
+        Write-Log "[TUM_MODEL_KOTASI_DOLU] Tum ana ve yedek modeller basarisiz oldu -> $TargetDesc"
+        Send-AkeNotification -Config $Cfg -EventType "quota_exhausted" -Title "Model Havuzu / Kota Alarmı" -Message "Tüm birincil ve yedek modeller başarısız oldu: $TargetDesc"
+        return $false
+    } finally {
+        $script:CurrentFallbackUsed = $prevFallback
     }
-    return $false
 }
 
 function Invoke-HomeworkBrainAgy([string]$PromptText, [string]$TargetDesc = "") {
@@ -849,6 +889,8 @@ function Compile-LatexZeroToken([string]$TexPath, [string]$TargetDesc = "") {
     $texFile = Get-Item -LiteralPath $TexPath
     $workDir = $texFile.DirectoryName
     $pdfPath = Join-Path $workDir ($texFile.BaseName + ".pdf")
+    $swPdf   = [System.Diagnostics.Stopwatch]::StartNew()
+    $retriesUsed = 0
 
     for ($pass = 1; $pass -le 2; $pass++) {
         $errOut = ""
@@ -866,18 +908,27 @@ function Compile-LatexZeroToken([string]$TexPath, [string]$TargetDesc = "") {
             if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         }
         if ($ok -and (Test-Path -LiteralPath $pdfPath)) {
+            $swPdf.Stop()
             Write-Log "[LATEX_0_TOKEN_OK] PDF 0 tokenla derlendi: $pdfPath"
+            Write-AkeTelemetry -Config $Cfg -Course $Course -Skill "latex-formatter" -Model "0-token-pdflatex" -FallbackUsed $false -DurationSec $swPdf.Elapsed.TotalSeconds -PdfRetries $retriesUsed -Status "success" -Target $TargetDesc
             return $true
         }
         if ($pass -eq 1) {
+            $retriesUsed = 1
             Write-Log "[LATEX_0_TOKEN_DUZELTME] pdflatex hatasi, kisa duzeltme turu aciliyor -> $TargetDesc"
             $fixPrompt = "Su LaTeX dosyasinda derleme hatasi olustu: $TexPath. Hata ozeti: $errOut. Sadece hatayi duzeltip $TexPath dosyasini guncelle; pdflatex calistirma."
             if (-not (Invoke-HydrogenLowAgy $fixPrompt "$TargetDesc (LaTeX Duzeltme)" 10)) {
+                $swPdf.Stop()
+                Write-AkeTelemetry -Config $Cfg -Course $Course -Skill "latex-formatter" -Model "pdflatex" -FallbackUsed $false -DurationSec $swPdf.Elapsed.TotalSeconds -PdfRetries $retriesUsed -Status "compile_failed" -Target $TargetDesc
+                Send-AkeNotification -Config $Cfg -EventType "pdflatex_failed" -Title "LaTeX Derleme Hatası" -Message "pdflatex başarısız (düzeltme de yapılamadı): $($texFile.Name) | Hedef: $TargetDesc"
                 return $false
             }
         }
     }
+    $swPdf.Stop()
     Write-Log "[LATEX_0_TOKEN_HATA] PDF derlenemedi: $TexPath"
+    Write-AkeTelemetry -Config $Cfg -Course $Course -Skill "latex-formatter" -Model "pdflatex" -FallbackUsed $false -DurationSec $swPdf.Elapsed.TotalSeconds -PdfRetries $retriesUsed -Status "compile_failed" -Target $TargetDesc
+    Send-AkeNotification -Config $Cfg -EventType "pdflatex_failed" -Title "LaTeX Derleme Hatası" -Message "pdflatex 2 denemede başarısız oldu: $($texFile.Name) | Hedef: $TargetDesc"
     return $false
 }
 
@@ -1300,6 +1351,7 @@ function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
                     $revObj = ($revRaw -join "`n") | ConvertFrom-Json
                     if ($revObj.needs_review -eq $true) {
                         Write-Log "[INCELEME_GEREKLI_YONLENDIRILDI] $courseLabel / $($f.Name) -> $($revObj.reasons -join ', ')"
+                        Send-AkeNotification -Config $Cfg -EventType "review_needed" -Title "İnsan Onayı Gerekli (_Inceleme_Gerekli)" -Message "$courseLabel / $($f.Name) -> $($revObj.reasons -join ', ')"
                         continue
                     }
                 }
@@ -1408,6 +1460,7 @@ function Expand-PendingArchives {
         if (-not $safety.safe) {
             Move-ArchiveToQuarantine $Cfg $arch $c $safety
             Write-Log "[KARANTINA_ARSIV_REDDEDILDI] $c / $($arch.Name): $($safety.reason)"
+            Send-AkeNotification -Config $Cfg -EventType "quarantine_alert" -Title "Güvenlik Karantinası Uyarısı" -Message "$c / $($arch.Name): $($safety.reason)"
             continue
         }
 
@@ -1435,6 +1488,7 @@ function Expand-PendingArchives {
                         if (-not $innerSafety.safe) {
                             Move-ArchiveToQuarantine $Cfg $f1 $c $innerSafety
                             Write-Log "[KARANTINA_ARSIV_REDDEDILDI] $c / $($f1.Name): $($innerSafety.reason)"
+                            Send-AkeNotification -Config $Cfg -EventType "quarantine_alert" -Title "Güvenlik Karantinası Uyarısı (İç Arşiv)" -Message "$c / $($f1.Name): $($innerSafety.reason)"
                             continue
                         }
                         $tempDir2 = Join-Path $env:TEMP ("ake_arch2_" + [guid]::NewGuid().ToString("N"))
@@ -1693,9 +1747,11 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
         $verifyPyPath = Join-Path $odevDir "dogrulama.py"
         $p1 = "$Label tespit edildi: $($TargetFile.FullName). '$SkillSolverPath' kurallarini uygula. Sadece $CourseName\01_Konu_Anlatimlari, $CourseName\02_Odev_Cozumleri (onceki odevlere atif varsa) ve 00_Ham_Materyaller kaynaklarina dayanarak sorulari soru soru ve alt sistemleri sistem sistem (parca parca bolmeden, butunluklu sekilde) coz ve sonucu gecici staging dosyasi olan $stagedMdPath yoluna yazip sonuna <!-- TAMAMLANDI --> ekle. Sayisal hesaplamalar varsa pint (birim tutarliligi) ve sympy/numpy ile $verifyPyPath dogrulama betigini de yaz. AI oldugu belli olan meta-uyari kutulari, 'Kaynaklar' listesi, 'ExitCode' gibi ifadeler ve yapay sablon basliklari KULLANMA; gercek ogrenci diliyle yaz. EGER odevde MATLAB kodu/simulasyon/grafik isteniyorsa Python/matplotlib ile taklit ETME; .m dosyalarini otomasyon/gizli pencere/export satirlari ve AI yorumlari olmadan sade ogrenci kodu olarak $odevDir\matlab\ altina yaz, disaridan yerel MATLAB ($matlabCmdHint) ile sararak calistirip 300 dpi PNG figurleri $odevDir\grafikler\ altina uret, gercek sayisal ciktilari, figur yollarini ve tam MATLAB kodunu $stagedMdPath icine eksiksiz ekle. BU ASAMADA KESINLIKLE .tex olusturma ve pdflatex calistirma." + $hwHint + $ftsHint
         $script:ActiveStagingDir = $hwJob.staging_dir
+        $script:CurrentTelemetrySkill = "problem-solver"
         try {
             [void](Invoke-HomeworkBrainAgy $p1 "$CourseName / $($TargetFile.Name) (Asama 1 Cozum)")
         } finally {
+            $script:CurrentTelemetrySkill = ""
             $script:ActiveStagingDir = ""
         }
         $compRes = Complete-StagingJob -Config $Cfg -JobId $hwJob.job_id
@@ -1715,8 +1771,16 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
     if ($mdDone -and (-not (Has-CompletedPdf $CourseName $base))) {
         if (Test-PauseRequested) { return $mdDone }
         $p2 = "Tamamlanmis odev cozumu: $mdPath. '$SkillLatexPath' kurallarini uygula (preambulde \renewcommand{\familydefault}{\sfdefault}, \begin{document} sonrasi \sffamily, \pagestyle{empty}, duzyazida gereksiz \texttt yok). Eger $odevDir\grafikler\ altinda MATLAB figurleri varsa \usepackage{graphicx} ile tam yolla gom; $mdPath icindeki MATLAB kodunu \usepackage{listings}, \usepackage{matlab-prettifier}, \usepackage{upquote} ile (style=Matlab-editor, upquote=true, columns=fullflexible, numbers=none, frame=none, breaklines=true) ekle. SADECE $texPath dosyasini yaz; pdflatex calistirma ve dosya tasima (sistem 0 tokenla derleyecek)."
-        if (Invoke-HydrogenLowAgy $p2 "$CourseName / $($TargetFile.Name) (Asama 2 PDF)" 20) {
-            [void](Compile-LatexZeroToken $texPath "$CourseName / $($TargetFile.Name)")
+        $script:CurrentTelemetrySkill = "latex-formatter"
+        try {
+            if (Invoke-HydrogenLowAgy $p2 "$CourseName / $($TargetFile.Name) (Asama 2 PDF)" 20) {
+                $pdfCompiled = Compile-LatexZeroToken $texPath "$CourseName / $($TargetFile.Name)"
+                if ($pdfCompiled) {
+                    Send-AkeNotification -Config $Cfg -EventType "homework_completed" -Title "Ödev Tamamlandı ($CourseName)" -Message "$CourseName / $($TargetFile.Name) çözümü ve PDF çıktısı hazır."
+                }
+            }
+        } finally {
+            $script:CurrentTelemetrySkill = ""
         }
         return $true
     }
@@ -2245,9 +2309,11 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
                 $prompt = "Kaynak dosya: $($t.FullName). Klasor taramasi veya baska dosya kesfi YAPMA. '$SkillSummaryPath' kurallarina gore kaynaga sadik kalarak konu anlatimi/ozetini Turkce (teknik terimler Ingilizce) olarak gecici staging dosyasi $stagedTopicMd yoluna yazip sonuna <!-- TAMAMLANDI --> ekle; ardindan '$SkillLatexPath' standartlarinda (\usepackage{lmodern}, \renewcommand{\familydefault}{\sfdefault}, \sffamily, \pagestyle{empty}) tam derlenebilir LaTeX belgesini $stagedTopicTex yoluna yaz. pdflatex calistirma ve kaynak dosyayi tasima (sistem bunlari 0 tokenla yapacak).$noteHint$topicHint"
                 $useLow = ($base -match "(?i)(formula|sheet|ozet|summary|soln|guide|recap|table)")
                 $script:ActiveStagingDir = $topicJob.staging_dir
+                $script:CurrentTelemetrySkill = "summary-notes"
                 try {
                     $okRun = if ($useLow) { Invoke-HydrogenLowAgy $prompt "$c / $($t.Name)" 20 } else { Invoke-HydrogenStandardAgy $prompt "$c / $($t.Name)" 20 }
                 } finally {
+                    $script:CurrentTelemetrySkill = ""
                     $script:ActiveStagingDir = ""
                 }
                 if ($okRun) {
@@ -2299,12 +2365,156 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
     return 0
 }
 
+function Invoke-DryRunSimulation {
+    $syncExts = $AllowedExts + @(".xlsx", ".xlsm", ".m")
+    $archiveExts = @(".zip", ".rar", ".7z")
+    $qSettings = Get-QueueSettings
+    $urgentCourses = Get-UrgentDeadlineCourses
+    $cutoff = (Get-Date).AddMinutes(-$WindowMinutes)
+    $planItems = @()
+
+    # 1. Root-level scattered files & archives
+    Get-ChildItem -File -Path $RootDir -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Name -match $RootProtectedPattern) { return }
+        $ext = $_.Extension.ToLower()
+        $matchedCourse = Resolve-CourseFromFileName $_.Name
+        if ($archiveExts -contains $ext) {
+            $safety = Test-ArchiveSafety $_ $Cfg
+            $planItems += [PSCustomObject]@{
+                course      = if ($matchedCourse) { $matchedCourse } else { "Root" }
+                file        = $_.Name
+                kind        = "Archive"
+                lane        = "FastLane"
+                action      = if ($safety.safe) { "ExtractToCourse" } else { "Quarantine ($($safety.kind))" }
+                skill       = "archive-inspect"
+                model       = "0-token"
+                duplicate   = $false
+            }
+        } elseif ($syncExts -contains $ext) {
+            $isSol = ($_.BaseName -match $SolutionPattern)
+            $isHw  = ($_.BaseName -match $HomeworkPattern)
+            $act   = if ($matchedCourse) {
+                if ($isSol) { "SkipToProcessed (Solution)" } else { "MoveAndQueue ($matchedCourse)" }
+            } else {
+                "Triage"
+            }
+            $planItems += [PSCustomObject]@{
+                course    = if ($matchedCourse) { $matchedCourse } else { "Root" }
+                file      = $_.Name
+                kind      = if ($isSol) { "Solution" } elseif ($isHw) { "Homework" } else { "Topic/Triage" }
+                lane      = if ($isHw -and (-not $isSol)) { "HeavyLane" } else { "FastLane" }
+                action    = $act
+                skill     = if ($matchedCourse) { if ($isHw) { "problem-solver" } else { "summary-notes" } } else { "triage" }
+                model     = if ($isHw) { $Cfg.Models.HomeworkPrimary } else { $Cfg.Models.StandardPrimary }
+                duplicate = $false
+            }
+        }
+    }
+
+    # 2. Course folders & archives (read-only simulation)
+    $targetCourses = if (-not [string]::IsNullOrWhiteSpace($Course)) { @($Course) } else { @($Courses) }
+    foreach ($c in $targetCourses) {
+        $cRoot = Join-Path $RootDir $c
+        $cHam  = Join-Path $cRoot "00_Ham_Materyaller"
+        $cPending = Join-Path $cHam "Islenmeyi_Bekleyenler"
+        $cArchiveDir = Join-Path $cHam "_Arsiv_Zipleri"
+        $cDoneDir    = Join-Path $cHam "Islenenler"
+
+        foreach ($scanDir in @($cRoot, $cPending)) {
+            if (-not (Test-Path -LiteralPath $scanDir)) { continue }
+            $recurse = ($scanDir -eq $cPending)
+            $files = if ($recurse) { Get-ChildItem -Recurse -File -Path $scanDir -ErrorAction SilentlyContinue } else { Get-ChildItem -File -Path $scanDir -ErrorAction SilentlyContinue }
+            foreach ($f in $files) {
+                $ext = $f.Extension.ToLower()
+                if ($archiveExts -contains $ext) {
+                    if (($f.FullName -notlike "$cArchiveDir\*") -and ($f.FullName -notlike "$cDoneDir\*")) {
+                        $safety = Test-ArchiveSafety $f $Cfg
+                        $planItems += [PSCustomObject]@{
+                            course    = $c
+                            file      = $f.Name
+                            kind      = "Archive"
+                            lane      = "FastLane"
+                            action    = if ($safety.safe) { "ExtractArchive" } else { "Quarantine ($($safety.kind))" }
+                            skill     = "archive-inspect"
+                            model     = "0-token"
+                            duplicate = $false
+                        }
+                    }
+                    continue
+                }
+                if ($AllowedExts -notcontains $ext) { continue }
+                $key = "$c|$($f.Name)"
+                if ($qSettings.Removed -contains $key) { continue }
+
+                $isDup = Is-RawFileProcessed $c $f
+                $isSol = ($f.BaseName -match $SolutionPattern)
+                $isHw  = ($f.BaseName -match $HomeworkPattern) -or ($f.BaseName -match $ProjectSkipPattern)
+                $isFresh = ($f.CreationTime -ge $cutoff) -or ($f.LastWriteTime -ge $cutoff)
+                $isUrgent = ($qSettings.Pinned -contains $key) -or ($qSettings.UrgentTelegram -contains $key) -or $urgentCourses.ContainsKey($c)
+                $lane = if ($isUrgent -or ($isFresh -and (-not $isHw)) -or ($f.BaseName -match "(?i)(formula|sheet|ozet|summary|cheatsheet)")) { "FastLane" } else { "HeavyLane" }
+
+                $actionName = if ($isSol) {
+                    "SkipToProcessed (Solution)"
+                } elseif ($isDup) {
+                    "SkipDuplicate (SHA-256/PDF)"
+                } elseif ($qSettings.Deferred -contains $key) {
+                    "DeferredQueue"
+                } elseif ($isHw) {
+                    "SolveHomeworkTwoStage"
+                } else {
+                    "GenerateTopicSummaryAndPdf"
+                }
+
+                $planItems += [PSCustomObject]@{
+                    course    = $c
+                    file      = $f.Name
+                    kind      = if ($isSol) { "Solution" } elseif ($isHw) { "Homework" } else { "Topic" }
+                    lane      = $lane
+                    action    = $actionName
+                    skill     = if ($isSol -or $isDup) { "0-token-skip" } elseif ($isHw) { "problem-solver" } else { "summary-notes" }
+                    model     = if ($isSol -or $isDup) { "none" } elseif ($isHw) { $Cfg.Models.HomeworkPrimary } else { $Cfg.Models.StandardPrimary }
+                    duplicate = [bool]$isDup
+                }
+            }
+        }
+    }
+
+    $sortedItems = @($planItems | Sort-Object @{ Expression = { if ($_.lane -eq "FastLane") { 0 } else { 1 } } }, course, file)
+    $summary = [PSCustomObject]@{
+        mode            = $Mode
+        course_filter   = $Course
+        total_items     = $sortedItems.Count
+        fast_lane_count = @($sortedItems | Where-Object { $_.lane -eq "FastLane" }).Count
+        heavy_lane_count= @($sortedItems | Where-Object { $_.lane -eq "HeavyLane" }).Count
+        duplicate_skips = @($sortedItems | Where-Object { $_.duplicate -eq $true }).Count
+        quarantine_hits = @($sortedItems | Where-Object { $_.action -like "Quarantine*" }).Count
+        mutated_files   = 0
+        timestamp       = (Get-Date).ToString("o")
+    }
+    $payload = [PSCustomObject]@{
+        ok      = $true
+        dry_run = $true
+        summary = $summary
+        items   = @($sortedItems)
+    }
+    Write-Output ("DRY_RUN_SUMMARY: items=" + $summary.total_items + " fast=" + $summary.fast_lane_count + " heavy=" + $summary.heavy_lane_count + " dupSkip=" + $summary.duplicate_skips)
+    if ($sortedItems.Count -gt 0) {
+        ($sortedItems | Select-Object course, file, kind, lane, action, model | Format-Table -AutoSize | Out-String).TrimEnd() | Write-Output
+    }
+    Write-Output ("DRY_RUN_JSON: " + ($payload | ConvertTo-Json -Depth 6 -Compress))
+}
+
 # Load optional profile hooks after all core helpers are defined
 $HookPath = Get-AkeProfileHookPath -Config $Cfg
 if ($HookPath) {
     . $HookPath
 }
 
+if (-not $NoExecute) {
+if ($DryRun) {
+    Invoke-DryRunSimulation
+    exit 0
+}
 try {
     if ($Mode -ne "QuotaProbe") {
         [void](Ensure-WorkspaceGitRepo $Cfg)
@@ -2365,6 +2575,7 @@ try {
 
         if (-not (Test-PauseRequested)) {
             Run-DailyAudit
+            Send-AkeNotification -Config $Cfg -EventType "night_summary_completed" -Title "Gece Hattı Tamamlandı" -Message "NightPipeline ve günlük özet/denetim turu tamamlandı."
         } else {
             Write-Log "[NIGHT_PIPELINE_DURAKLATILDI] Guvenli duraklatma aktif; Run-DailyAudit atlaniyor."
         }
@@ -2477,4 +2688,5 @@ finally {
         try { [void](Save-WorkspaceGitSnapshot $Cfg "Session" $Mode) } catch { }
         Release-Lock
     }
+}
 }

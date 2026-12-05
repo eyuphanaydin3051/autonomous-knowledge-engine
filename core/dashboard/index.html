@@ -17,6 +17,23 @@
       --yellow: #9a6700;
       --red: #cf222e;
       --purple: #8250df;
+      --code-bg: #eff1f3;
+      --row-border: #eaeef2;
+    }
+    [data-theme="dark"] {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel-2: #1c2128;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --blue: #58a6ff;
+      --yellow: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+      --code-bg: #21262d;
+      --row-border: #21262d;
     }
     * { box-sizing: border-box; }
     body {
@@ -61,6 +78,21 @@
     .badge-muted { background: #eaeef2; color: var(--muted); border-color: #d0d7de; }
     .lane-fast { background: #ddf4ff; color: #0969da; border-color: #80ccff; }
     .lane-heavy { background: #fff1e5; color: #bc4c00; border-color: #ffb77c; }
+    [data-theme="dark"] .badge-green { background: rgba(63,185,80,.15); border-color: rgba(63,185,80,.4); }
+    [data-theme="dark"] .badge-blue { background: rgba(88,166,255,.15); border-color: rgba(88,166,255,.4); }
+    [data-theme="dark"] .badge-yellow { background: rgba(210,153,34,.15); border-color: rgba(210,153,34,.4); }
+    [data-theme="dark"] .badge-red { background: rgba(248,81,73,.15); border-color: rgba(248,81,73,.4); }
+    [data-theme="dark"] .badge-purple { background: rgba(188,140,255,.15); border-color: rgba(188,140,255,.4); }
+    [data-theme="dark"] .badge-muted { background: rgba(139,148,158,.15); border-color: var(--border); }
+    [data-theme="dark"] .lane-fast { background: rgba(88,166,255,.15); color: #58a6ff; border-color: rgba(88,166,255,.4); }
+    [data-theme="dark"] .lane-heavy { background: rgba(210,153,34,.15); color: #f0883e; border-color: rgba(240,136,62,.4); }
+    [data-theme="dark"] button:hover { background: #21262d; border-color: #484f58; }
+    [data-theme="dark"] .filter-input, [data-theme="dark"] .log-box, [data-theme="dark"] .msg-card, [data-theme="dark"] .modal, [data-theme="dark"] .toast { background: var(--panel); color: var(--text); }
+    [data-theme="dark"] .modal-body { background: var(--bg); }
+    [data-theme="dark"] .log-info { color: var(--text); }
+    .bar-row { display:flex; align-items:center; gap:8px; margin-bottom:7px; font-size:12px; }
+    .bar-track { flex:1; height:10px; background:var(--code-bg); border-radius:999px; overflow:hidden; }
+    .bar-fill { height:100%; border-radius:999px; background:var(--blue); transition: width .25s ease; }
 
     .header-meta { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
     .controls {
@@ -136,14 +168,14 @@
     .panel-body { padding: 12px 16px; overflow-x: auto; }
 
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eaeef2; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--row-border); }
     th { color: var(--muted); font-weight: 600; font-size: 12px; }
     tr:last-child td { border-bottom: none; }
     code {
       font-family: Consolas, "Cascadia Code", monospace;
       font-size: 12px;
-      background: #eff1f3;
-      color: #1f2328;
+      background: var(--code-bg);
+      color: var(--text);
       padding: 2px 5px;
       border-radius: 4px;
     }
@@ -282,6 +314,7 @@
           <input type="checkbox" id="autoRefresh" checked /> Canlı Yenileme (3 sn)
         </label>
         <span id="lastUpdate">—</span>
+        <button id="themeToggleBtn" onclick="toggleTheme()" title="Tema Değiştir">🌙 Koyu Tema</button>
         <button onclick="fetchStatus(true)">↻ Yenile</button>
       </div>
     </header>
@@ -301,6 +334,7 @@
       <button class="danger" onclick="clearStaleLock()">🔓 Bayat Kilidi Temizle</button>
       <button onclick="window.open('/harita', '_blank')">🗺️ Dosya Haritası</button>
       <button onclick="runAction('refresh_map')">🔄 Haritayı Güncelle</button>
+      <button onclick="openDryRunModal()">🧪 Dry-Run Önizle</button>
       <button onclick="runAction('open_log')">📄 izleyici.log Aç</button>
     </div>
 
@@ -343,7 +377,56 @@
     </div>
 
     <div class="grid-2">
-      <div class="panel">
+      <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
+          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
+        </div>
+        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
+      </div>
+      <div class="panel-body">
+        <div id="anlTabCharts">
+          <div class="cards" style="margin-bottom:12px;">
+            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
+            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
+            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
+              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
+            </div>
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
+              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
+            </div>
+          </div>
+        </div>
+        <div id="anlTabNotify" style="display:none;">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+            </label>
+            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="ntfy">ntfy</option>
+            </select>
+            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
+            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
+            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
+            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
+            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
+            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
+          </div>
+          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
+          <div id="notifyHistoryBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
             <span>Öncelik Kuyruğu & Bekleyen Ham Dosyalar</span>
@@ -354,7 +437,56 @@
         <div class="panel-body" id="queueContainer"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
+          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
+        </div>
+        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
+      </div>
+      <div class="panel-body">
+        <div id="anlTabCharts">
+          <div class="cards" style="margin-bottom:12px;">
+            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
+            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
+            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
+              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
+            </div>
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
+              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
+            </div>
+          </div>
+        </div>
+        <div id="anlTabNotify" style="display:none;">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+            </label>
+            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="ntfy">ntfy</option>
+            </select>
+            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
+            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
+            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
+            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
+            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
+            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
+          </div>
+          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
+          <div id="notifyHistoryBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
         <div class="panel-head">
           <span id="tasksPanelHeader">Windows Görev Zamanlayıcı (AKE_*)</span>
           <button style="padding:3px 8px; font-size:12px;" onclick="runAction('refresh_tasks')">Görevleri Sorgula</button>
@@ -364,7 +496,56 @@
     </div>
 
     <div class="grid-2">
-      <div class="panel">
+      <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
+          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
+        </div>
+        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
+      </div>
+      <div class="panel-body">
+        <div id="anlTabCharts">
+          <div class="cards" style="margin-bottom:12px;">
+            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
+            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
+            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
+              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
+            </div>
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
+              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
+            </div>
+          </div>
+        </div>
+        <div id="anlTabNotify" style="display:none;">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+            </label>
+            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="ntfy">ntfy</option>
+            </select>
+            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
+            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
+            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
+            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
+            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
+            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
+          </div>
+          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
+          <div id="notifyHistoryBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
             <span>🔍 Global Bilgi Arama (SQLite FTS5) &amp; Çalışma Yardımcıları</span>
@@ -384,7 +565,56 @@
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
+          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
+        </div>
+        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
+      </div>
+      <div class="panel-body">
+        <div id="anlTabCharts">
+          <div class="cards" style="margin-bottom:12px;">
+            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
+            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
+            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
+              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
+            </div>
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
+              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
+            </div>
+          </div>
+        </div>
+        <div id="anlTabNotify" style="display:none;">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+            </label>
+            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="ntfy">ntfy</option>
+            </select>
+            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
+            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
+            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
+            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
+            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
+            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
+          </div>
+          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
+          <div id="notifyHistoryBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
             <span>📅 Teslim Takvimi (Deadlines)</span>
@@ -451,6 +681,55 @@
       <div class="panel-body" id="sessionsContainer"></div>
     </div>
 
+    <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
+          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
+        </div>
+        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
+      </div>
+      <div class="panel-body">
+        <div id="anlTabCharts">
+          <div class="cards" style="margin-bottom:12px;">
+            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
+            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
+            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
+              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
+            </div>
+            <div>
+              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
+              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
+            </div>
+          </div>
+        </div>
+        <div id="anlTabNotify" style="display:none;">
+          <div class="filter-bar" style="margin-bottom:10px;">
+            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+            </label>
+            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="ntfy">ntfy</option>
+            </select>
+            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
+            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
+            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
+            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
+            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
+            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
+          </div>
+          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
+          <div id="notifyHistoryBox"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="panel">
       <div class="panel-head">
         <div class="tabs">
@@ -515,6 +794,31 @@
         <button onclick="copyFileViewer()">📋 İçeriği Kopyala</button>
         <button onclick="revealFileViewerExternal(this)">📍 Klasörde Göster</button>
         <button class="primary" onclick="openFileViewerExternal(this)">🗗 Dış Uygulamada Aç</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dryRunModal" class="modal-backdrop" onclick="if(event.target===this) closeDryRunModal()">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <div style="font-size:16px; font-weight:600;">Dry-Run Simülasyon Önizleme (Dosya Taşımadan)</div>
+          <div id="dryRunMeta" style="font-size:12px; color:var(--muted); margin-top:3px;">Herhangi bir dosya değiştirilmeden yönlendirme ve model seçimi simüle edilir.</div>
+        </div>
+        <button onclick="closeDryRunModal()">✕ Kapat</button>
+      </div>
+      <div class="modal-body">
+        <div class="filter-bar">
+          <select id="dryRunModeSel" class="filter-input" style="min-width:150px;">
+            <option value="NewFileWatch">NewFileWatch</option>
+            <option value="Organize">Organize</option>
+            <option value="NightPipeline">NightPipeline</option>
+            <option value="DailyAudit">DailyAudit</option>
+          </select>
+          <select id="dryRunCourseSel" class="filter-input" style="min-width:120px;"><option value="">Tüm Dersler</option></select>
+          <button class="btn-sm primary" onclick="executeDryRun(this)">▶ Simülasyonu Çalıştır</button>
+        </div>
+        <div id="dryRunResultsBox"><div class="empty">Simülasyonu başlatmak için yukarıdaki butona tıklayın.</div></div>
       </div>
     </div>
   </div>
@@ -619,10 +923,11 @@
       return `<span class="badge badge-muted">${esc(code)}</span>`;
     }
 
-    function switchLogTab(tab, btn) {
+    function switchLogTab(tab, btn = null) {
       currentTab = tab;
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
+      document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      try { localStorage.setItem('ake_log_tab', tab); } catch (e) {}
+      updateUiHashState();
       renderLogs();
     }
 
@@ -1213,6 +1518,8 @@
       document.getElementById('secTabStaging').style.display = tab === 'staging' ? 'block' : 'none';
       document.getElementById('secTabGit').style.display = tab === 'git' ? 'block' : 'none';
       document.getElementById('secTabQuarantine').style.display = tab === 'quarantine' ? 'block' : 'none';
+      try { localStorage.setItem('ake_sec_tab', tab); } catch (e) {}
+      updateUiHashState();
       refreshPhase3Panels();
     }
 
@@ -1534,10 +1841,188 @@
       }
     }
 
+    let currentAnlTab = 'charts';
+    let lastMetricsAt = 0;
+
+    function applyTheme(theme) {
+      const t = theme === 'dark' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', t);
+      const btn = document.getElementById('themeToggleBtn');
+      if (btn) btn.textContent = t === 'dark' ? '☀️ Açık Tema' : '🌙 Koyu Tema';
+      try { localStorage.setItem('ake_theme', t); } catch (e) {}
+    }
+
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    }
+
+    function updateUiHashState() {
+      const targetHash = `#sec=${encodeURIComponent(currentSecTab)}&anl=${encodeURIComponent(currentAnlTab)}&log=${encodeURIComponent(currentTab)}`;
+      if (window.location.hash !== targetHash) {
+        try { history.replaceState(null, '', targetHash); } catch (e) { window.location.hash = targetHash; }
+      }
+    }
+
+    function restoreUiStateFromStorageOrHash() {
+      let savedTheme = 'light';
+      try { savedTheme = localStorage.getItem('ake_theme') || 'light'; } catch (e) {}
+      applyTheme(savedTheme);
+
+      const h = (window.location.hash || '').replace(/^#/, '');
+      const params = new URLSearchParams(h);
+      let sec = params.get('sec') || (localStorage.getItem('ake_sec_tab') || 'staging');
+      let anl = params.get('anl') || (localStorage.getItem('ake_anl_tab') || 'charts');
+      let log = params.get('log') || (localStorage.getItem('ake_log_tab') || 'izleyici');
+      if (['staging', 'git', 'quarantine'].includes(sec)) switchSecTab(sec);
+      if (['charts', 'notify'].includes(anl)) switchAnlTab(anl);
+      if (['izleyici', 'canliCikti', 'canliHata', 'panel'].includes(log)) switchLogTab(log);
+    }
+
+    function switchAnlTab(tab) {
+      currentAnlTab = tab === 'notify' ? 'notify' : 'charts';
+      document.querySelectorAll('[data-anltab]').forEach(b => b.classList.toggle('active', b.dataset.anltab === currentAnlTab));
+      document.getElementById('anlTabCharts').style.display = currentAnlTab === 'charts' ? 'block' : 'none';
+      document.getElementById('anlTabNotify').style.display = currentAnlTab === 'notify' ? 'block' : 'none';
+      try { localStorage.setItem('ake_anl_tab', currentAnlTab); } catch (e) {}
+      updateUiHashState();
+    }
+
+    function openDryRunModal() {
+      const sel = document.getElementById('dryRunCourseSel');
+      const courses = (lastData && lastData.courses) || [];
+      if (sel && courses.length) {
+        sel.innerHTML = '<option value="">Tüm Dersler</option>' + courses.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+      }
+      document.getElementById('dryRunModal').classList.add('open');
+    }
+
+    function closeDryRunModal() {
+      document.getElementById('dryRunModal').classList.remove('open');
+    }
+
+    async function executeDryRun(btnEl) {
+      const mode = document.getElementById('dryRunModeSel')?.value || 'NewFileWatch';
+      const course = document.getElementById('dryRunCourseSel')?.value || '';
+      const box = document.getElementById('dryRunResultsBox');
+      if (box) box.innerHTML = '<div class="empty">Simülasyon çalıştırılıyor (0 dosya değiştirilecek)...</div>';
+      const res = await postJson('/api/dry-run', { mode, course }, btnEl, '⏳ Hesaplanıyor...');
+      if (!res || !res.ok) {
+        if (box) box.innerHTML = `<div class="empty">${esc((res && res.message) || 'Simülasyon başarısız.')}</div>`;
+        return;
+      }
+      const sum = res.summary || {};
+      const items = res.items || [];
+      let html = `<div style="margin-bottom:8px; font-size:12px;">Özet: <strong>${esc(sum.total_items || items.length)}</strong> öğe • ⚡ FastLane: ${esc(sum.fast_lane_count || 0)} • 🐘 HeavyLane: ${esc(sum.heavy_lane_count || 0)} • Atlanan Kopya: ${esc(sum.duplicate_skips || 0)}</div>`;
+      if (!items.length) {
+        html += '<div class="empty">Kuyrukta yönlendirilecek ham dosya veya arşiv bulunamadı.</div>';
+      } else {
+        html += '<table><thead><tr><th>Ders</th><th>Dosya</th><th>Tür</th><th>Hat</th><th>Aksiyon</th><th>Model</th></tr></thead><tbody>';
+        html += items.map(it => `<tr><td>${esc(it.course)}</td><td>${esc(it.file)}</td><td>${esc(it.kind)}</td><td>${laneBadge(it.lane)}</td><td>${esc(it.action)}</td><td><code>${esc(it.model)}</code></td></tr>`).join('');
+        html += '</tbody></table>';
+      }
+      if (box) box.innerHTML = html;
+    }
+
+    function renderBarList(elId, rows, labelKey, valKey, colorCss) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      if (!rows || !rows.length) {
+        el.innerHTML = '<div class="empty">Kayıt yok.</div>';
+        return;
+      }
+      const maxVal = Math.max(1, ...rows.map(r => Number(r[valKey] || 0)));
+      el.innerHTML = rows.slice(0, 7).map(r => {
+        const val = Number(r[valKey] || 0);
+        const pct = Math.round((val / maxVal) * 100);
+        return `<div class="bar-row">
+          <span style="min-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><code>${esc(r[labelKey])}</code></span>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${colorCss};"></div></div>
+          <strong style="min-width:28px; text-align:right;">${esc(val)}</strong>
+        </div>`;
+      }).join('');
+    }
+
+    async function refreshPhase5Metrics(force = false) {
+      if (!force && (Date.now() - lastMetricsAt < 10000)) return;
+      lastMetricsAt = Date.now();
+      try {
+        const res = await fetch('/api/metrics');
+        const m = await res.json();
+        if (!m || !m.ok) return;
+        document.getElementById('kpiTotalRuns').textContent = m.total_runs ?? 0;
+        document.getElementById('kpiSuccessRate').textContent = `Başarı: %${m.success_rate_pct ?? 0} (${m.success_count ?? 0}/${m.total_runs ?? 0})`;
+        document.getElementById('kpiFallbackRate').textContent = `%${m.fallback_rate_pct ?? 0}`;
+        document.getElementById('kpiFallbackCount').textContent = `${m.fallback_count ?? 0} yedek model geçişi`;
+        document.getElementById('kpiAvgDur').textContent = `${m.avg_duration_sec ?? 0} sn`;
+        document.getElementById('kpiPdfRetries').textContent = `PDF Tekrar: ${m.total_pdf_retries ?? 0}`;
+        renderBarList('modelChartBox', m.models || [], 'model', 'total', 'var(--blue)');
+        renderBarList('courseChartBox', m.courses || [], 'course', 'total', 'var(--green)');
+
+        const ns = m.notificationSettings || {};
+        if (document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'SELECT') {
+          document.getElementById('notifyEnabledCb').checked = Boolean(ns.enabled);
+          if (ns.provider) document.getElementById('notifyProviderSel').value = ns.provider;
+          if (ns.quiet_hours_start) document.getElementById('notifyQuietStart').value = ns.quiet_hours_start;
+          if (ns.quiet_hours_end) document.getElementById('notifyQuietEnd').value = ns.quiet_hours_end;
+        }
+        const envBox = document.getElementById('notifyEnvBadges');
+        if (envBox) {
+          const b = (ok, lbl) => `<span class="badge ${ok ? 'badge-green' : 'badge-muted'}">${ok ? '✓' : '○'} ${lbl}</span>`;
+          envBox.innerHTML = [
+            b(ns.has_telegram_token && ns.has_telegram_user_id, 'Telegram (.env)'),
+            b(ns.has_discord_webhook, 'Discord (.env)'),
+            b(ns.has_ntfy_topic, 'ntfy (.env)')
+          ].join('');
+        }
+        const nHist = m.notifications || [];
+        const nhBox = document.getElementById('notifyHistoryBox');
+        if (nhBox) {
+          if (!nHist.length) {
+            nhBox.innerHTML = '<div class="empty">Henüz gönderilmiş bildirim kaydı yok.</div>';
+          } else {
+            nhBox.innerHTML = '<table><thead><tr><th>Zaman</th><th>Sağlayıcı</th><th>Olay</th><th>Sonuç</th></tr></thead><tbody>' +
+              nHist.slice(0, 6).map(n => `<tr><td>${esc((n.timestamp || '').slice(0, 19))}</td><td>${esc(n.provider)}</td><td>${esc(n.event)}</td><td>${n.delivered ? '<span class="badge badge-green">İletildi</span>' : `<span class="badge badge-yellow">${esc(n.suppressed_reason || n.error || 'Beklemede')}</span>`}</td></tr>`).join('') +
+              '</tbody></table>';
+          }
+        }
+      } catch (e) {}
+    }
+
+    async function saveNotifySettings(btnEl) {
+      const payload = {
+        action: 'save',
+        enabled: Boolean(document.getElementById('notifyEnabledCb')?.checked),
+        provider: document.getElementById('notifyProviderSel')?.value || 'telegram',
+        quiet_hours_start: (document.getElementById('notifyQuietStart')?.value || '01:00').trim(),
+        quiet_hours_end: (document.getElementById('notifyQuietEnd')?.value || '08:00').trim(),
+      };
+      await postJson('/api/notify/test', payload, btnEl, '⏳ Kaydediliyor...');
+      refreshPhase5Metrics(true);
+    }
+
+    async function sendTestNotification(btnEl) {
+      const provider = document.getElementById('notifyProviderSel')?.value || 'telegram';
+      const res = await postJson('/api/notify/test', {
+        action: 'test',
+        provider,
+        title: 'AKE Panel Test Bildirimi',
+        message: 'Canlı durum paneli bildirim köprüsü test edildi.'
+      }, btnEl, '⏳ Gönderiliyor...');
+      if (res && !res.delivered && res.suppressed_reason) {
+        showToast(`Test çalıştı (İletilmedi: ${res.suppressed_reason})`, true);
+      }
+      refreshPhase5Metrics(true);
+    }
+
+    window.addEventListener('hashchange', restoreUiStateFromStorageOrHash);
+    restoreUiStateFromStorageOrHash();
     fetchStatus(true);
+    refreshPhase5Metrics(true);
     setInterval(() => {
       if (document.getElementById('autoRefresh').checked) {
         fetchStatus(false);
+        refreshPhase5Metrics(false);
       }
     }, 3000);
     setInterval(() => {

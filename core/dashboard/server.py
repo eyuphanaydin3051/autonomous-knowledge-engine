@@ -25,6 +25,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 import phase3_api
 import phase4_api
+import phase5_api
 
 CORE_ROOT = APP_DIR.parent.parent
 ORCHESTRATOR_DIR = CORE_ROOT / "core" / "orchestrator"
@@ -1697,6 +1698,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         elif req_path == "/api/deadlines":
             code, res = phase4_api.get_or_update_deadlines(ROOT_DIR, SCRIPTS_DIR, None)
             self._send_json(code, res)
+        elif req_path == "/api/metrics":
+            payload = phase5_api.get_metrics(SCRIPTS_DIR, SESSIONS_PATH, QUOTA_PATH)
+            payload["notifications"] = payload.get("notifications", [])
+            payload["notificationSettings"] = phase5_api.get_notification_settings(CONFIG_PATH)
+            self._send_json(200, payload)
         elif req_path == "/api/conversation":
             qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
@@ -1775,6 +1781,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/review/approve",
             "/api/deadlines",
             "/api/study-aid",
+            "/api/dry-run",
+            "/api/notify/test",
         ):
             self.send_error(404, "Not Found")
             return
@@ -1801,6 +1809,20 @@ class PanelHandler(BaseHTTPRequestHandler):
             kind = str(body.get("kind", "formula")).strip()
             code, res = phase4_api.generate_study_aid(ROOT_DIR, c_name, kind)
             panel_log("OK" if res.get("ok") else "HATA", f"study-aid: {res.get('message', res.get('out_path', ''))}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/dry-run":
+            mode = str(body.get("mode", "NewFileWatch")).strip() or "NewFileWatch"
+            course = str(body.get("course", "")).strip()
+            code, res = phase5_api.run_dry_run(CONFIG_PATH, mode=mode, course=course)
+            panel_log("OK" if res.get("ok") else "HATA", f"dry-run ({mode}): {len(res.get('items', []))} öğe")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/notify/test":
+            code, res = phase5_api.handle_notify_post(CONFIG_PATH, SCRIPTS_DIR, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"notify: {res.get('message', res.get('suppressed_reason', ''))}")
             self._send_json(code, res)
             return
 
