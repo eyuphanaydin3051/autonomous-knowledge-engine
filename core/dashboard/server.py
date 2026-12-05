@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -38,8 +38,11 @@ LOG_PATH = SCRIPTS_DIR / "izleyici.log"
 OUT_LOG_PATH = SCRIPTS_DIR / "canli-cikti.log"
 ERR_LOG_PATH = SCRIPTS_DIR / "canli-hata.log"
 LOCK_PATH = SCRIPTS_DIR / ".running.lock"
+PAUSE_LOCK_PATH = SCRIPTS_DIR / ".pause.lock"
 QUOTA_PATH = SCRIPTS_DIR / ".gemini-quota-pause.json"
 QUEUE_PATH = SCRIPTS_DIR / "oncelik-kuyrugu.json"
+FILE_STATUSES_PATH = SCRIPTS_DIR / "dosya-durumlari.json"
+QUEUE_OVERRIDES_PATH = SCRIPTS_DIR / "kuyruk-ayarlar.json"
 SESSIONS_PATH = SCRIPTS_DIR / "oturumlar.json"
 WATCHER_PS1 = ORCHESTRATOR_DIR / "watcher.ps1"
 MAP_PS1 = ORCHESTRATOR_DIR / "map-generator.ps1"
@@ -56,6 +59,7 @@ _TASK_CACHE: Dict[str, Any] = {"updatedAt": 0.0, "items": [], "error": None}
 _TASK_CACHE_TTL = 15.0
 
 _PANEL_LOGS_LOCK = threading.Lock()
+_QUEUE_LOCK = threading.Lock()
 _PANEL_LOGS: List[str] = []
 _SESSION_FILES_CACHE: Dict[str, int] = {}
 _SERVER_INSTANCE: Optional[ThreadingHTTPServer] = None
@@ -136,7 +140,8 @@ def _load_yaml_file(path: Path) -> Dict[str, Any]:
 
 def load_runtime_config(config_arg: Optional[str] = None) -> None:
     global HOST, PORT, TITLE, TASK_PREFIX, CONFIG_PATH, ROOT_DIR, SCRIPTS_DIR, MAP_HTML_PATH
-    global LOG_PATH, OUT_LOG_PATH, ERR_LOG_PATH, LOCK_PATH, QUOTA_PATH, QUEUE_PATH, SESSIONS_PATH
+    global LOG_PATH, OUT_LOG_PATH, ERR_LOG_PATH, LOCK_PATH, PAUSE_LOCK_PATH, QUOTA_PATH
+    global QUEUE_PATH, FILE_STATUSES_PATH, QUEUE_OVERRIDES_PATH, SESSIONS_PATH
     global COURSES, CUSTOM_PROJECT_PATTERNS, DELIVERABLE_SUBDIRS
 
     if config_arg:
@@ -173,8 +178,11 @@ def load_runtime_config(config_arg: Optional[str] = None) -> None:
     OUT_LOG_PATH = SCRIPTS_DIR / "canli-cikti.log"
     ERR_LOG_PATH = SCRIPTS_DIR / "canli-hata.log"
     LOCK_PATH = SCRIPTS_DIR / ".running.lock"
+    PAUSE_LOCK_PATH = SCRIPTS_DIR / ".pause.lock"
     QUOTA_PATH = SCRIPTS_DIR / ".gemini-quota-pause.json"
     QUEUE_PATH = SCRIPTS_DIR / "oncelik-kuyrugu.json"
+    FILE_STATUSES_PATH = SCRIPTS_DIR / "dosya-durumlari.json"
+    QUEUE_OVERRIDES_PATH = SCRIPTS_DIR / "kuyruk-ayarlar.json"
     SESSIONS_PATH = SCRIPTS_DIR / "oturumlar.json"
 
     dash = cfg.get("dashboard") if isinstance(cfg.get("dashboard"), dict) else {}
@@ -235,6 +243,29 @@ def _read_json_safe(path: Path, default: Any) -> Any:
         return default
 
 
+def _write_json_safe(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _parse_iso_dt(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(s)
+    except Exception:
+        pass
+    try:
+        return datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+
 def _tail_lines(path: Path, count: int) -> List[str]:
     text = _read_text_safe(path)
     if not text:
@@ -288,8 +319,26 @@ def _get_active_activity() -> Dict[str, Any]:
 
 
 def _get_lock_status() -> Dict[str, Any]:
+    paused = PAUSE_LOCK_PATH.exists()
+    paused_at = None
+    if paused:
+        try:
+            paused_at = datetime.fromtimestamp(PAUSE_LOCK_PATH.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            paused_at = None
     if not LOCK_PATH.exists():
-        return {"active": False}
+        return {
+            "active": False,
+            "paused": paused,
+            "pausedAt": paused_at,
+            "pid": None,
+            "alive": False,
+            "mode": None,
+            "target": None,
+            "model": None,
+            "startedAt": None,
+            "ageMinutes": None,
+        }
     raw = _read_text_safe(LOCK_PATH).strip()
     pid = None
     mode = None
@@ -312,6 +361,8 @@ def _get_lock_status() -> Dict[str, Any]:
     activity = _get_active_activity() if alive else {}
     return {
         "active": True,
+        "paused": paused,
+        "pausedAt": paused_at,
         "pid": pid,
         "alive": alive,
         "mode": mode or activity.get("mode"),
@@ -326,27 +377,160 @@ def _get_lock_status() -> Dict[str, Any]:
 def _get_quota_status() -> Dict[str, Any]:
     data = _read_json_safe(QUOTA_PATH, None)
     if not isinstance(data, dict):
-        return {"paused": False}
-    pause_until_str = data.get("PauseUntil")
+        return {
+            "paused": False,
+            "pausedAt": None,
+            "retryAfter": None,
+            "pauseUntil": None,
+            "remainingSec": 0,
+            "backoffStep": 0,
+            "errorCode": None,
+            "manualLock": False,
+            "reason": None,
+        }
+    paused_at = data.get("paused_at") or data.get("PausedAt")
+    retry_after = data.get("retry_after") or data.get("PauseUntil")
+    try:
+        backoff_step = int(data.get("backoff_step") or 0)
+    except Exception:
+        backoff_step = 0
+    error_code = data.get("error_code")
+    manual_lock = bool(data.get("manual_lock", False))
+    reason = data.get("reason") or data.get("Reason")
     remaining_sec = 0
-    paused = False
-    if pause_until_str:
-        try:
-            dt = datetime.fromisoformat(pause_until_str)
-            now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
-            diff = int((dt - now).total_seconds())
-            if diff > 0:
-                paused = True
-                remaining_sec = diff
-        except Exception:
-            pass
+    dt = _parse_iso_dt(retry_after)
+    if dt is not None:
+        now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
+        diff = int((dt - now).total_seconds())
+        if diff > 0:
+            remaining_sec = diff
+    paused = bool(manual_lock or remaining_sec > 0)
     return {
         "paused": paused,
-        "pausedAt": data.get("PausedAt"),
-        "pauseUntil": pause_until_str,
+        "pausedAt": paused_at,
+        "retryAfter": retry_after,
+        "pauseUntil": retry_after,
         "remainingSec": remaining_sec,
-        "reason": data.get("Reason"),
+        "backoffStep": backoff_step,
+        "errorCode": error_code,
+        "manualLock": manual_lock,
+        "reason": reason,
     }
+
+
+def _get_file_statuses() -> List[Dict[str, Any]]:
+    raw = _read_json_safe(FILE_STATUSES_PATH, [])
+    entries: List[Any] = []
+    if isinstance(raw, list):
+        entries = raw
+    elif isinstance(raw, dict):
+        if isinstance(raw.get("items"), list):
+            entries = raw["items"]
+        elif isinstance(raw.get("files"), list):
+            entries = raw["files"]
+        else:
+            entries = [v for v in raw.values() if isinstance(v, dict)]
+    out: List[Dict[str, Any]] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        out.append(
+            {
+                "course": str(item.get("course") or item.get("Course") or ""),
+                "fileName": str(item.get("fileName") or item.get("FileName") or ""),
+                "relPath": str(item.get("relPath") or item.get("RelPath") or ""),
+                "status": str(item.get("status") or item.get("Status") or ""),
+                "reason": str(item.get("reason") or item.get("Reason") or ""),
+                "updatedAt": str(item.get("updatedAt") or item.get("UpdatedAt") or ""),
+            }
+        )
+    return out
+
+
+def _override_key(course: str, file_name: str) -> str:
+    return f"{course.strip()}|{file_name.strip()}"
+
+
+def _override_entry_key(entry: Any) -> str:
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        c = str(entry.get("course") or entry.get("Course") or "").strip()
+        f = str(entry.get("fileName") or entry.get("FileName") or "").strip()
+        if c or f:
+            return _override_key(c, f)
+    return ""
+
+
+def _load_queue_overrides() -> Dict[str, List[Any]]:
+    raw = _read_json_safe(QUEUE_OVERRIDES_PATH, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    out: Dict[str, List[Any]] = {}
+    for k in ("pinned", "deferred", "removed", "urgent_telegram"):
+        val = raw.get(k)
+        out[k] = list(val) if isinstance(val, list) else []
+    for k, v in raw.items():
+        if k not in out:
+            out[k] = v
+    return out
+
+
+def _infer_queue_lane(item: Dict[str, Any]) -> str:
+    lane = str(item.get("Lane") or item.get("lane") or "").strip()
+    if lane in ("FastLane", "HeavyLane"):
+        return lane
+    cat = str(item.get("Category") or item.get("category") or "")
+    tier = str(item.get("Tier") or item.get("tier") or "")
+    if re.search(r"odev|proje|homework|project", cat, re.I) or tier.startswith(("2_", "4_")):
+        return "HeavyLane"
+    return "FastLane"
+
+
+def _get_queue_items() -> List[Dict[str, Any]]:
+    queue_raw = _read_json_safe(QUEUE_PATH, [])
+    if not isinstance(queue_raw, list):
+        queue_raw = [queue_raw] if isinstance(queue_raw, dict) else []
+    overrides = _load_queue_overrides()
+    pinned_set = {_override_entry_key(x).lower() for x in overrides.get("pinned", []) if _override_entry_key(x)}
+    deferred_set = {_override_entry_key(x).lower() for x in overrides.get("deferred", []) if _override_entry_key(x)}
+    removed_set = {_override_entry_key(x).lower() for x in overrides.get("removed", []) if _override_entry_key(x)}
+    urgent_set = {_override_entry_key(x).lower() for x in overrides.get("urgent_telegram", []) if _override_entry_key(x)}
+
+    items: List[Dict[str, Any]] = []
+    for raw_item in queue_raw:
+        if not isinstance(raw_item, dict):
+            continue
+        course = str(raw_item.get("Course") or raw_item.get("course") or "")
+        file_name = str(raw_item.get("FileName") or raw_item.get("fileName") or "")
+        k_lower = _override_key(course, file_name).lower()
+        if k_lower in removed_set:
+            continue
+        item = dict(raw_item)
+        item["Course"] = course
+        item["FileName"] = file_name
+        item["Tier"] = str(raw_item.get("Tier") or raw_item.get("tier") or "")
+        item["Category"] = str(raw_item.get("Category") or raw_item.get("category") or "")
+        item["IsNew"] = bool(raw_item.get("IsNew") if "IsNew" in raw_item else raw_item.get("isNew", False))
+        item["Lane"] = _infer_queue_lane(item)
+        item["Pinned"] = bool(raw_item.get("Pinned") or raw_item.get("pinned") or (k_lower in pinned_set))
+        item["Deferred"] = bool(raw_item.get("Deferred") or raw_item.get("deferred") or (k_lower in deferred_set))
+        item["UrgentTelegram"] = bool(
+            raw_item.get("UrgentTelegram") or raw_item.get("urgent_telegram") or (k_lower in urgent_set)
+        )
+        items.append(item)
+    return items
+
+
+def _build_queue_payload() -> Dict[str, Any]:
+    with _QUEUE_LOCK:
+        return {
+            "ok": True,
+            "queue": _get_queue_items(),
+            "pendingFiles": _get_pending_files(),
+            "fileStatuses": _get_file_statuses(),
+            "overrides": _load_queue_overrides(),
+        }
 
 
 def _query_scheduled_tasks() -> List[Dict[str, Any]]:
@@ -445,10 +629,11 @@ def _get_pending_files() -> List[Dict[str, Any]]:
 
 def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
     tasks_info = _get_tasks_cached(force=force_tasks)
-    queue_raw = _read_json_safe(QUEUE_PATH, [])
+    with _QUEUE_LOCK:
+        queue_items = _get_queue_items()
+        file_statuses = _get_file_statuses()
+        queue_overrides = _load_queue_overrides()
     sessions_raw = _read_json_safe(SESSIONS_PATH, [])
-    if not isinstance(queue_raw, list):
-        queue_raw = [queue_raw] if isinstance(queue_raw, dict) else []
     if not isinstance(sessions_raw, list):
         sessions_raw = [sessions_raw] if isinstance(sessions_raw, dict) else []
 
@@ -489,7 +674,9 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "quota": _get_quota_status(),
         "tasks": tasks_info["items"],
         "tasksError": tasks_info["error"],
-        "queue": queue_raw,
+        "queue": queue_items,
+        "fileStatuses": file_statuses,
+        "queueOverrides": queue_overrides,
         "pendingFiles": _get_pending_files(),
         "sessions": recent_sessions,
         "logs": {
@@ -797,11 +984,11 @@ def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> None:
         "Bypass",
         "-File",
         str(script),
-        "-ConfigPath",
-        str(CONFIG_PATH),
     ]
-    if args:
-        cmd.extend(args)
+    extra = list(args) if args else []
+    if "-ConfigPath" not in extra:
+        cmd.extend(["-ConfigPath", str(CONFIG_PATH)])
+    cmd.extend(extra)
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
         subprocess, "DETACHED_PROCESS", 0x00000008
     )
@@ -942,8 +1129,261 @@ def _reveal_in_explorer(path: Path) -> str:
     return f"Klasörde gösterildi: {path.name}"
 
 
+def clear_stale_lock() -> Tuple[int, Dict[str, Any]]:
+    lock = _get_lock_status()
+    if not lock["active"]:
+        return 200, {"ok": True, "message": "Aktif kilit dosyası yok.", "lock": lock}
+    if lock.get("alive"):
+        return 409, {
+            "ok": False,
+            "message": f"PID {lock.get('pid')} hâlâ çalışıyor; canlı süreç kilidi silinmedi.",
+            "lock": lock,
+        }
+    LOCK_PATH.unlink(missing_ok=True)
+    return 200, {"ok": True, "message": "Bayat kilit dosyası temizlendi.", "lock": _get_lock_status()}
+
+
+def set_pause_lock(paused: Optional[bool] = None) -> Tuple[int, Dict[str, Any]]:
+    target = (not PAUSE_LOCK_PATH.exists()) if paused is None else bool(paused)
+    if target:
+        PAUSE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PAUSE_LOCK_PATH.write_text(
+            f"PausedAt={datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n",
+            encoding="utf-8",
+        )
+        msg = "Motor güvenli duraklatma moduna alındı (.pause.lock oluşturuldu)."
+    else:
+        PAUSE_LOCK_PATH.unlink(missing_ok=True)
+        msg = "Motor duraklatması kaldırıldı (devam edilebilir)."
+    return 200, {"ok": True, "paused": PAUSE_LOCK_PATH.exists(), "lock": _get_lock_status(), "message": msg}
+
+
+def probe_or_lock_quota(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    if "manualLock" in body:
+        manual_lock = bool(body.get("manualLock"))
+        if manual_lock:
+            now = datetime.now()
+            retry_after = now + timedelta(hours=24)
+            existing = _read_json_safe(QUOTA_PATH, {})
+            if not isinstance(existing, dict):
+                existing = {}
+            reason = str(body.get("reason") or "Manuel yedek model kilidi aktif")
+            existing.update(
+                {
+                    "paused_at": now.isoformat(timespec="seconds"),
+                    "retry_after": retry_after.isoformat(timespec="seconds"),
+                    "PausedAt": now.isoformat(timespec="seconds"),
+                    "PauseUntil": retry_after.isoformat(timespec="seconds"),
+                    "backoff_step": int(existing.get("backoff_step") or 0),
+                    "error_code": existing.get("error_code") or "MANUAL_LOCK",
+                    "manual_lock": True,
+                    "reason": reason,
+                    "Reason": reason,
+                }
+            )
+            _write_json_safe(QUOTA_PATH, existing)
+            return 200, {
+                "ok": True,
+                "quota": _get_quota_status(),
+                "message": "Manuel yedek model kilidi aktif edildi (24 saat).",
+            }
+        QUOTA_PATH.unlink(missing_ok=True)
+        return 200, {
+            "ok": True,
+            "quota": _get_quota_status(),
+            "message": "Manuel yedek kilidi kaldırıldı.",
+        }
+
+    if not WATCHER_PS1.exists():
+        return 404, {
+            "ok": False,
+            "quota": _get_quota_status(),
+            "message": f"watcher.ps1 bulunamadı: {WATCHER_PS1}",
+        }
+
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(WATCHER_PS1),
+        "-ConfigPath",
+        str(CONFIG_PATH),
+        "-Mode",
+        "QuotaProbe",
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            cwd=str(SCRIPTS_DIR) if SCRIPTS_DIR.exists() else str(CORE_ROOT),
+            creationflags=creation_flags,
+        )
+    except subprocess.TimeoutExpired:
+        return 504, {
+            "ok": False,
+            "quota": _get_quota_status(),
+            "message": "Kota testi zaman aşımına uğradı (25 sn).",
+        }
+    except Exception as exc:
+        return 500, {
+            "ok": False,
+            "quota": _get_quota_status(),
+            "message": f"Kota testi çalıştırılamadı: {exc}",
+        }
+
+    quota_now = _get_quota_status()
+    if res.returncode == 0:
+        out_txt = (res.stdout or "").strip()
+        msg = out_txt.splitlines()[-1] if out_txt else "Kota testi tamamlandı."
+        return 200, {"ok": True, "quota": quota_now, "message": msg, "output": out_txt}
+    err_detail = (res.stderr or res.stdout or "").strip()[:300]
+    return 500, {
+        "ok": False,
+        "quota": quota_now,
+        "message": f"Kota testi başarısız (ExitCode: {res.returncode}): {err_detail or 'Bilinmeyen hata'}",
+    }
+
+
+def _strip_override_item(entries: List[Any], course: str, file_name: str) -> List[Any]:
+    target_k = _override_key(course, file_name).lower()
+    return [e for e in entries if _override_entry_key(e).lower() != target_k]
+
+
+def _find_candidate_file(course: str, file_name: str) -> Optional[Path]:
+    if not course or not file_name:
+        return None
+    c_root = ROOT_DIR / course
+    direct = c_root / file_name
+    if direct.is_file():
+        return direct
+    ham_dir = c_root / "00_Ham_Materyaller"
+    if ham_dir.is_dir():
+        for p in ham_dir.rglob(file_name):
+            if p.is_file() and "Islenenler" not in p.parts:
+                return p
+    return None
+
+
+def reorder_queue(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    action = str(body.get("action", "")).strip().lower()
+    course = str(body.get("course", "")).strip()
+    file_name = str(body.get("fileName", "")).strip()
+
+    if action == "rescan":
+        lock = _get_lock_status()
+        if lock["active"] and lock.get("alive"):
+            return 409, {
+                "ok": False,
+                "message": f"İzleyici zaten çalışıyor (PID: {lock.get('pid')}).",
+            }
+        if lock["active"] and not lock.get("alive"):
+            LOCK_PATH.unlink(missing_ok=True)
+        _launch_ps_hidden(WATCHER_PS1, ["-ConfigPath", str(CONFIG_PATH), "-Mode", "Organize"])
+        return 200, {"ok": True, "message": "Kuyruk ve dosya taraması (Organize) arka planda başlatıldı."}
+
+    if action not in ("promote", "defer", "remove", "restore"):
+        return 400, {"ok": False, "message": f"Geçersiz kuyruk işlemi: {action}"}
+
+    if not course or not file_name:
+        return 400, {"ok": False, "message": "course ve fileName alanları zorunludur."}
+
+    key = _override_key(course, file_name)
+    key_lower = key.lower()
+
+    with _QUEUE_LOCK:
+        overrides = _load_queue_overrides()
+        for bucket in ("pinned", "deferred", "removed"):
+            overrides[bucket] = _strip_override_item(overrides[bucket], course, file_name)
+
+        if body.get("urgentTelegram") is True:
+            overrides["urgent_telegram"] = _strip_override_item(overrides["urgent_telegram"], course, file_name)
+            overrides["urgent_telegram"].append(key)
+
+        queue_raw = _read_json_safe(QUEUE_PATH, [])
+        if not isinstance(queue_raw, list):
+            queue_raw = [queue_raw] if isinstance(queue_raw, dict) else []
+        queue_list = [dict(x) for x in queue_raw if isinstance(x, dict)]
+
+        matched: List[Dict[str, Any]] = []
+        remaining: List[Dict[str, Any]] = []
+        for item in queue_list:
+            ic = str(item.get("Course") or item.get("course") or "").strip()
+            ifn = str(item.get("FileName") or item.get("fileName") or "").strip()
+            if _override_key(ic, ifn).lower() == key_lower:
+                matched.append(item)
+            else:
+                remaining.append(item)
+
+        if action == "promote":
+            overrides["pinned"].append(key)
+            for m in matched:
+                m["Pinned"] = True
+                m["Deferred"] = False
+                m["Lane"] = _infer_queue_lane(m)
+            new_queue = matched + remaining
+            msg = f"Öne alındı: {course} / {file_name}"
+        elif action == "defer":
+            overrides["deferred"].append(key)
+            for m in matched:
+                m["Deferred"] = True
+                m["Pinned"] = False
+                m["Lane"] = _infer_queue_lane(m)
+            new_queue = remaining + matched
+            msg = f"Ertelendi: {course} / {file_name}"
+        elif action == "remove":
+            overrides["removed"].append(key)
+            new_queue = remaining
+            msg = f"Kuyruktan çıkarıldı: {course} / {file_name}"
+        else:  # restore
+            overrides["urgent_telegram"] = _strip_override_item(overrides["urgent_telegram"], course, file_name)
+            if not matched:
+                cand = _find_candidate_file(course, file_name)
+                if cand is not None:
+                    matched = [
+                        {
+                            "Tier": "3_Eski_Konu",
+                            "Course": course,
+                            "IsNew": False,
+                            "Category": "Konu",
+                            "Lane": "FastLane",
+                            "FileName": file_name,
+                            "LastWrite": datetime.fromtimestamp(cand.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                            "Pinned": False,
+                            "Deferred": False,
+                        }
+                    ]
+            for m in matched:
+                m["Pinned"] = False
+                m["Deferred"] = False
+                m["Lane"] = _infer_queue_lane(m)
+            pinned_items = [x for x in remaining if bool(x.get("Pinned") or x.get("pinned"))]
+            normal_items = [
+                x
+                for x in remaining
+                if not bool(x.get("Pinned") or x.get("pinned")) and not bool(x.get("Deferred") or x.get("deferred"))
+            ]
+            deferred_items = [x for x in remaining if bool(x.get("Deferred") or x.get("deferred"))]
+            new_queue = pinned_items + normal_items + matched + deferred_items
+            msg = f"Kuyruğa geri alındı: {course} / {file_name}"
+
+        _write_json_safe(QUEUE_OVERRIDES_PATH, overrides)
+        _write_json_safe(QUEUE_PATH, new_queue)
+
+        return 200, {
+            "ok": True,
+            "message": msg,
+            "queue": _get_queue_items(),
+            "overrides": overrides,
+        }
+
+
 def handle_action(action: str) -> Dict[str, Any]:
-    if action in ("run_newfile", "run_organize", "run_audit"):
+    if action in ("run_newfile", "run_organize", "run_audit", "run_night_pipeline"):
         lock = _get_lock_status()
         if lock["active"] and lock.get("alive"):
             return {"ok": False, "message": f"İzleyici zaten çalışıyor (PID: {lock.get('pid')})."}
@@ -953,25 +1393,30 @@ def handle_action(action: str) -> Dict[str, Any]:
             "run_newfile": "NewFileWatch",
             "run_organize": "Organize",
             "run_audit": "DailyAudit",
+            "run_night_pipeline": "NightPipeline",
         }
         mode = mode_map[action]
         _launch_ps_hidden(WATCHER_PS1, ["-ConfigPath", str(CONFIG_PATH), "-Mode", mode])
         return {"ok": True, "message": f"{mode} modu arka planda başlatıldı."}
 
+    if action == "toggle_pause":
+        _code, res = set_pause_lock(None)
+        return res
+
+    if action == "manual_quota_lock":
+        cur_locked = bool(_get_quota_status().get("manualLock"))
+        _code, res = probe_or_lock_quota({"manualLock": not cur_locked})
+        return res
+
     if action == "reset_quota":
         if QUOTA_PATH.exists():
             QUOTA_PATH.unlink()
-            return {"ok": True, "message": "Gemini kota bekleme kilidi temizlendi."}
+            return {"ok": True, "message": "Kota bekleme kilidi temizlendi."}
         return {"ok": True, "message": "Aktif kota beklemesi zaten yok."}
 
     if action == "clear_lock":
-        lock = _get_lock_status()
-        if not lock["active"]:
-            return {"ok": True, "message": "Aktif kilit dosyası yok."}
-        if lock.get("alive"):
-            return {"ok": False, "message": f"PID {lock.get('pid')} hâlâ çalışıyor; canlı süreç kilidi silinmedi."}
-        LOCK_PATH.unlink(missing_ok=True)
-        return {"ok": True, "message": "Bayat kilit dosyası temizlendi."}
+        _code, res = clear_stale_lock()
+        return res
 
     if action == "refresh_map":
         _launch_ps_hidden(MAP_PS1, ["-ConfigPath", str(CONFIG_PATH)])
@@ -1183,28 +1628,43 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        if not raw.strip():
+            return {}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
     def do_GET(self) -> None:
-        if self.path in ("/", "/index.html"):
+        parsed_url = urlparse(self.path)
+        req_path = parsed_url.path
+        if req_path in ("/", "/index.html"):
             self._send_html(HTML_PATH)
-        elif self.path == "/harita":
+        elif req_path == "/harita":
             self._send_html(MAP_HTML_PATH)
-        elif self.path.startswith("/api/status"):
-            force = "force=1" in self.path
+        elif req_path == "/api/status":
+            force = "force=1" in parsed_url.query
             self._send_json(200, build_status_payload(force_tasks=force))
-        elif self.path.startswith("/api/conversation"):
-            qs = parse_qs(urlparse(self.path).query)
+        elif req_path == "/api/queue":
+            self._send_json(200, _build_queue_payload())
+        elif req_path == "/api/conversation":
+            qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
             res = get_conversation_detail(cid)
             self._send_json(200 if res.get("ok") else 404, res)
-        elif self.path.startswith("/api/session-files"):
-            qs = parse_qs(urlparse(self.path).query)
+        elif req_path == "/api/session-files":
+            qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
             res = get_session_files(cid)
             if res.get("ok"):
                 _SESSION_FILES_CACHE[cid] = len(res.get("files", []))
             self._send_json(200 if res.get("ok") else 404, res)
-        elif self.path.startswith("/api/read-file"):
-            qs = parse_qs(urlparse(self.path).query)
+        elif req_path == "/api/read-file":
+            qs = parse_qs(parsed_url.query)
             raw_path = (qs.get("path") or [""])[0].strip()
             p = Path(raw_path)
             if not raw_path or not p.exists() or not p.is_file() or not _is_inside_root(p):
@@ -1224,8 +1684,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                     "content": content,
                 },
             )
-        elif self.path.startswith("/api/raw-file"):
-            qs = parse_qs(urlparse(self.path).query)
+        elif req_path == "/api/raw-file":
+            qs = parse_qs(parsed_url.query)
             raw_path = (qs.get("path") or [""])[0].strip()
             p = Path(raw_path)
             if not raw_path or not p.exists() or not p.is_file() or not _is_inside_root(p):
@@ -1256,16 +1716,47 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
-        if self.path != "/api/action":
+        req_path = urlparse(self.path).path
+        if req_path not in (
+            "/api/action",
+            "/api/lock/clear",
+            "/api/lock/pause",
+            "/api/quota/probe",
+            "/api/queue/reorder",
+        ):
             self.send_error(404, "Not Found")
             return
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        raw = self.rfile.read(length) if length > 0 else b"{}"
-        try:
-            body = json.loads(raw.decode("utf-8"))
-        except Exception:
+
+        body = self._read_json_body()
+        if body is None:
             self._send_json(400, {"ok": False, "message": "Geçersiz JSON"})
             return
+
+        if req_path == "/api/lock/clear":
+            code, res = clear_stale_lock()
+            panel_log("OK" if res.get("ok") else "UYARI", f"lock/clear: {res.get('message')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/lock/pause":
+            paused_arg = body.get("paused") if "paused" in body else None
+            code, res = set_pause_lock(paused_arg)
+            panel_log("OK" if res.get("ok") else "HATA", f"lock/pause: {res.get('message')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/quota/probe":
+            code, res = probe_or_lock_quota(body)
+            panel_log("OK" if res.get("ok") else "HATA", f"quota/probe: {res.get('message')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/queue/reorder":
+            code, res = reorder_queue(body)
+            panel_log("OK" if res.get("ok") else "HATA", f"queue/reorder: {res.get('message')}")
+            self._send_json(code, res)
+            return
+
         action = str(body.get("action", "")).strip()
         if action in ("open_file", "reveal_file"):
             raw_path = str(body.get("path", "")).strip()

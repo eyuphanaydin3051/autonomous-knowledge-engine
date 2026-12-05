@@ -57,7 +57,10 @@
     .badge-blue { background: #ddf4ff; color: var(--blue); border-color: #80ccff; }
     .badge-yellow { background: #fff8c5; color: var(--yellow); border-color: #eac54f; }
     .badge-red { background: #ffebe9; color: var(--red); border-color: #ffcecb; }
+    .badge-purple { background: #fbefff; color: var(--purple); border-color: #d8b9ff; }
     .badge-muted { background: #eaeef2; color: var(--muted); border-color: #d0d7de; }
+    .lane-fast { background: #ddf4ff; color: #0969da; border-color: #80ccff; }
+    .lane-heavy { background: #fff1e5; color: #bc4c00; border-color: #ffb77c; }
 
     .header-meta { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
     .controls {
@@ -103,6 +106,9 @@
     .card-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .04em; }
     .card-val { font-size: 20px; font-weight: 600; margin-bottom: 4px; color: var(--text); }
     .card-sub { font-size: 12px; color: var(--muted); }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .btn-sm { padding: 4px 8px; font-size: 11.5px; border-radius: 6px; }
+    .queue-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 
     .grid-2 {
       display: grid;
@@ -285,9 +291,10 @@
     <div class="controls">
       <button class="primary" onclick="runAction('run_newfile')">▶ Şimdi Çalıştır (NewFileWatch)</button>
       <button onclick="runAction('run_organize')">🗂️ Sadece Düzenle (Organize)</button>
+      <button onclick="runAction('run_night_pipeline')">🌙 Gece Hattını Başlat</button>
       <button onclick="runAction('run_audit')">🌙 Gece Denetimi (DailyAudit)</button>
-      <button class="warn" onclick="runAction('reset_quota')">⚡ Kota Kilidini Sıfırla</button>
-      <button class="danger" onclick="runAction('clear_lock')">🔓 Bayat Kilidi Temizle</button>
+      <button id="topPauseBtn" class="warn" onclick="togglePauseLock()">⏸ Güvenli Duraklat</button>
+      <button class="danger" onclick="clearStaleLock()">🔓 Bayat Kilidi Temizle</button>
       <button onclick="window.open('/harita', '_blank')">🗺️ Dosya Haritası</button>
       <button onclick="runAction('refresh_map')">🔄 Haritayı Güncelle</button>
       <button onclick="runAction('open_log')">📄 izleyici.log Aç</button>
@@ -295,14 +302,29 @@
 
     <div class="cards">
       <div class="card">
-        <div class="card-label">Motor & Kilit Durumu</div>
-        <div id="cardEngineVal" class="card-val">—</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div class="card-label" style="margin-bottom:0;">Motor & Kilit Durumu</div>
+          <span id="lockPausedBadge" class="badge badge-yellow" style="display:none; padding:2px 7px; font-size:11px;">Duraklatıldı</span>
+        </div>
+        <div id="cardEngineVal" class="card-val" style="margin-top:6px;">—</div>
         <div id="cardEngineSub" class="card-sub">—</div>
+        <div class="card-actions">
+          <button id="cardPauseBtn" class="btn-sm warn" onclick="togglePauseLock()">⏸ Güvenli Duraklat</button>
+          <button class="btn-sm danger" onclick="clearStaleLock()">🔓 Bayat Kilidi Temizle</button>
+          <button class="btn-sm" onclick="runAction('run_night_pipeline')">🌙 Gece Hattını Başlat</button>
+        </div>
       </div>
       <div class="card">
-        <div class="card-label">Gemini Ortak Kotası</div>
-        <div id="cardQuotaVal" class="card-val">—</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div class="card-label" style="margin-bottom:0;">Model Havuzu & Kota</div>
+          <span id="quotaManualBadge" class="badge badge-yellow" style="display:none; padding:2px 7px; font-size:11px;">🔒 Manuel Kilit</span>
+        </div>
+        <div id="cardQuotaVal" class="card-val" style="margin-top:6px;">—</div>
         <div id="cardQuotaSub" class="card-sub">—</div>
+        <div class="card-actions">
+          <button id="probeQuotaBtn" class="btn-sm primary" onclick="probeQuota(this)">⚡ Şimdi Test Et</button>
+          <button id="manualLockBtn" class="btn-sm warn" onclick="toggleManualQuotaLock(this)">🔒 Manuel Yedek Kilidi</button>
+        </div>
       </div>
       <div class="card">
         <div class="card-label">Öncelik Kuyruğu & Ham Dosya</div>
@@ -319,8 +341,11 @@
     <div class="grid-2">
       <div class="panel">
         <div class="panel-head">
-          <span>Öncelik Kuyruğu & Bekleyen Ham Dosyalar</span>
-          <span id="queueCountBadge" class="badge badge-muted">0</span>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>Öncelik Kuyruğu & Bekleyen Ham Dosyalar</span>
+            <span id="queueCountBadge" class="badge badge-muted">0</span>
+          </div>
+          <button id="rescanQueueBtn" class="btn-sm" onclick="rescanQueue(this)">🔄 Tekrar Tara</button>
         </div>
         <div class="panel-body" id="queueContainer"></div>
       </div>
@@ -424,6 +449,8 @@
     let currentTab = 'izleyici';
     let lastData = null;
     const clientPanelLogs = [];
+    let quotaCountdownBaseSec = 0;
+    let quotaCountdownAtMs = 0;
 
     function logPanelEvent(level, msg) {
       const ts = new Date().toTimeString().slice(0, 8);
@@ -450,9 +477,63 @@
     }
 
     function formatSec(sec) {
-      const m = Math.floor(sec / 60);
-      const s = sec % 60;
+      const total = Math.max(0, Math.floor(sec || 0));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      if (h > 0) return `${h} sa ${m} dk ${s} sn`;
       return m > 0 ? `${m} dk ${s} sn` : `${s} sn`;
+    }
+
+    function laneBadge(lane) {
+      if (String(lane || '').toLowerCase() === 'heavylane') {
+        return '<span class="badge lane-heavy">🐘 HeavyLane</span>';
+      }
+      return '<span class="badge lane-fast">⚡ FastLane</span>';
+    }
+
+    function fileStatusBadge(status, reason = '') {
+      const st = String(status || '').trim();
+      const titleAttr = reason ? ` title="${esc(reason)}"` : '';
+      if (st === 'SyncPending') return `<span class="badge badge-yellow"${titleAttr}>Eşitleniyor</span>`;
+      if (st === 'Queued') return `<span class="badge badge-blue"${titleAttr}>Kuyrukta</span>`;
+      if (st === 'Processing') return `<span class="badge badge-purple"${titleAttr}>İşleniyor</span>`;
+      if (st === 'Skipped') return `<span class="badge badge-muted"${titleAttr}>Atlandı</span>`;
+      if (st) return `<span class="badge badge-muted"${titleAttr}>${esc(st)}</span>`;
+      return '';
+    }
+
+    function renderQuotaCard(quota) {
+      const q = quota || {};
+      const manualBadge = document.getElementById('quotaManualBadge');
+      const manualBtn = document.getElementById('manualLockBtn');
+      const isManual = Boolean(q.manualLock);
+      if (manualBadge) manualBadge.style.display = isManual ? 'inline-flex' : 'none';
+      if (manualBtn) {
+        manualBtn.textContent = isManual ? '🔓 Kilidi Aç' : '🔒 Manuel Yedek Kilidi';
+        manualBtn.className = isManual ? 'btn-sm danger' : 'btn-sm warn';
+      }
+
+      const elapsed = quotaCountdownAtMs ? Math.floor((Date.now() - quotaCountdownAtMs) / 1000) : 0;
+      const liveRem = Math.max(0, quotaCountdownBaseSec - elapsed);
+      const isPaused = Boolean(q.paused) && (isManual || liveRem > 0 || quotaCountdownBaseSec === 0);
+
+      if (isPaused) {
+        document.getElementById('cardQuotaVal').textContent = liveRem > 0 ? formatSec(liveRem) : (isManual ? 'Manuel Kilitli' : 'Beklemede');
+        const details = [];
+        if (q.errorCode) details.push(`Kod: ${q.errorCode}`);
+        if (q.backoffStep) details.push(`Backoff: ${q.backoffStep}`);
+        if (q.reason) details.push(q.reason);
+        const untilStr = (q.retryAfter || q.pauseUntil || '').slice(11, 19);
+        if (untilStr) details.push(`Bitiş: ${untilStr}`);
+        document.getElementById('cardQuotaSub').textContent = details.join(' • ') || 'Yedek model havuzu aktif';
+      } else {
+        document.getElementById('cardQuotaVal').textContent = 'Açık';
+        const meta = [];
+        if (q.errorCode) meta.push(`Son Kod: ${q.errorCode}`);
+        if (q.backoffStep) meta.push(`Backoff: ${q.backoffStep}`);
+        document.getElementById('cardQuotaSub').textContent = meta.length ? meta.join(' • ') : 'Ana modeller kullanılabilir';
+      }
     }
 
     function resultLabel(code) {
@@ -525,11 +606,23 @@
       const agy = data.agyProcesses || [];
       const quota = data.quota || {};
       const badge = document.getElementById('overallBadge');
+      const isPausedLock = Boolean(lock.paused);
+
+      const lockPausedBadge = document.getElementById('lockPausedBadge');
+      if (lockPausedBadge) lockPausedBadge.style.display = isPausedLock ? 'inline-flex' : 'none';
+      const topPauseBtn = document.getElementById('topPauseBtn');
+      const cardPauseBtn = document.getElementById('cardPauseBtn');
+      [topPauseBtn, cardPauseBtn].forEach(btn => {
+        if (!btn) return;
+        const isSmall = btn.id === 'cardPauseBtn';
+        btn.textContent = isPausedLock ? '▶ Devam Et' : '⏸ Güvenli Duraklat';
+        btn.className = (isSmall ? 'btn-sm ' : '') + (isPausedLock ? 'primary' : 'warn');
+      });
 
       if (lock.active && lock.alive) {
         badge.className = 'badge badge-blue';
         const activeLabel = lock.target ? lock.target : (lock.mode || 'Aktif');
-        badge.textContent = `● Çalışıyor: ${activeLabel}`;
+        badge.textContent = `● Çalışıyor: ${activeLabel}${isPausedLock ? ' (Duraklatıldı)' : ''}`;
         document.getElementById('cardEngineVal').textContent = lock.target || 'Aktif Çalışıyor';
         document.getElementById('cardEngineVal').style.fontSize = lock.target ? '15px' : '20px';
         const stageDesc = describeStage(lock.target);
@@ -543,30 +636,40 @@
         document.getElementById('cardEngineVal').textContent = 'Bayat Kilit';
         document.getElementById('cardEngineVal').style.fontSize = '20px';
         document.getElementById('cardEngineSub').textContent = `Ölü PID: ${lock.pid || '?'} | Yaş: ${lock.ageMinutes ?? '?'} dk`;
+      } else if (isPausedLock) {
+        badge.className = 'badge badge-yellow';
+        badge.textContent = '● Duraklatıldı';
+        document.getElementById('cardEngineVal').textContent = 'Duraklatıldı';
+        document.getElementById('cardEngineVal').style.fontSize = '20px';
+        document.getElementById('cardEngineSub').textContent = `Güvenli duraklatma aktif${lock.pausedAt ? ' (' + lock.pausedAt + ')' : ''} | agy.exe: ${agy.length}`;
       } else if (quota.paused) {
         badge.className = 'badge badge-yellow';
-        badge.textContent = '● Gemini Kota Beklemede';
+        badge.textContent = quota.manualLock ? '● Manuel Yedek Kilidi' : '● Kota Beklemede';
         document.getElementById('cardEngineVal').textContent = 'Hazır (Boşta)';
         document.getElementById('cardEngineVal').style.fontSize = '20px';
-        document.getElementById('cardEngineSub').textContent = `Aktif kilit yok | agy.exe: ${agy.length}`;
+        document.getElementById('cardEngineSub').textContent = `Aktif kilit yok | Mod: ${lock.mode || 'Boşta'} | agy.exe: ${agy.length}`;
       } else {
         badge.className = 'badge badge-green';
         badge.textContent = '● Hazır / Sağlıklı';
         document.getElementById('cardEngineVal').textContent = 'Hazır (Boşta)';
         document.getElementById('cardEngineVal').style.fontSize = '20px';
-        document.getElementById('cardEngineSub').textContent = `Aktif kilit yok | agy.exe: ${agy.length}`;
+        document.getElementById('cardEngineSub').textContent = `Aktif kilit yok | PID: — | agy.exe: ${agy.length}`;
       }
 
-      if (quota.paused) {
-        document.getElementById('cardQuotaVal').textContent = formatSec(quota.remainingSec || 0);
-        document.getElementById('cardQuotaSub').textContent = `${quota.reason || 'Kota'} • Bitiş: ${(quota.pauseUntil || '').slice(11, 19)}`;
-      } else {
-        document.getElementById('cardQuotaVal').textContent = 'Açık';
-        document.getElementById('cardQuotaSub').textContent = 'Gemini ana modelleri kullanılabilir';
-      }
+      quotaCountdownBaseSec = Number(quota.remainingSec || 0);
+      quotaCountdownAtMs = Date.now();
+      renderQuotaCard(quota);
 
       const queue = data.queue || [];
       const pending = data.pendingFiles || [];
+      const fileStatuses = data.fileStatuses || [];
+      const statusByKey = new Map();
+      for (const fs of fileStatuses) {
+        const k = `${String(fs.course || '').toLowerCase()}|${String(fs.fileName || '').toLowerCase()}`;
+        if (k !== '|') statusByKey.set(k, fs);
+        if (fs.relPath) statusByKey.set(String(fs.relPath).toLowerCase(), fs);
+      }
+
       document.getElementById('cardQueueVal').textContent = `${queue.length} Kuyruk / ${pending.length} Ham`;
       document.getElementById('cardQueueSub').textContent = queue.length ? `İlk hedef: ${queue[0].Course} / ${queue[0].FileName}` : 'Kuyruk boş';
       document.getElementById('queueCountBadge').textContent = `${queue.length + pending.length}`;
@@ -578,14 +681,58 @@
 
       let qHtml = '';
       if (queue.length) {
-        qHtml += '<table><thead><tr><th>Öncelik</th><th>Ders</th><th>Dosya</th><th>Kategori</th></tr></thead><tbody>';
-        qHtml += queue.map(q => `<tr><td><code>${esc(q.Tier)}</code></td><td>${esc(q.Course)}</td><td>${esc(q.FileName)}</td><td>${esc(q.Category)}</td></tr>`).join('');
+        qHtml += '<table><thead><tr><th>Hat / Öncelik</th><th>Ders</th><th>Dosya</th><th>Durum</th><th>İşlemler</th></tr></thead><tbody>';
+        qHtml += queue.map(q => {
+          const k = `${String(q.Course || '').toLowerCase()}|${String(q.FileName || '').toLowerCase()}`;
+          const fs = statusByKey.get(k);
+          const flags = [];
+          if (q.Pinned) flags.push('<span class="badge badge-green">📌 Sabit</span>');
+          if (q.Deferred) flags.push('<span class="badge badge-yellow">⏳ Ertelendi</span>');
+          const stHtml = fs ? fileStatusBadge(fs.status, fs.reason) : `<span class="badge badge-muted">${esc(q.Category || 'Kuyrukta')}</span>`;
+          return `<tr>
+            <td style="white-space:nowrap;">${laneBadge(q.Lane)} <code>${esc(q.Tier)}</code> ${flags.join(' ')}</td>
+            <td>${esc(q.Course)}</td>
+            <td>${esc(q.FileName)}</td>
+            <td>${stHtml}</td>
+            <td>
+              <div class="queue-actions">
+                <button class="btn-sm" data-course="${esc(q.Course)}" data-filename="${esc(q.FileName)}" onclick="queueItemAction('promote', this)">⬆ Öne Al</button>
+                <button class="btn-sm" data-course="${esc(q.Course)}" data-filename="${esc(q.FileName)}" onclick="queueItemAction('defer', this)">⏳ Ertele</button>
+                <button class="btn-sm danger" data-course="${esc(q.Course)}" data-filename="${esc(q.FileName)}" onclick="queueItemAction('remove', this)">✕ Çıkar</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join('');
         qHtml += '</tbody></table>';
       }
       if (pending.length) {
-        qHtml += '<div style="margin-top:10px; font-size:12px; color:var(--muted);">Henüz kuyruğa girmemiş ham dosyalar:</div>';
-        qHtml += '<table><thead><tr><th>Ders</th><th>Dosya</th><th>Boyut</th></tr></thead><tbody>';
-        qHtml += pending.map(p => `<tr><td>${esc(p.course)}</td><td>${esc(p.name)}</td><td>${esc(p.sizeKB)} KB</td></tr>`).join('');
+        qHtml += '<div style="margin-top:10px; font-size:12px; color:var(--muted);">Bekleyen ham dosyalar:</div>';
+        qHtml += '<table><thead><tr><th>Ders</th><th>Dosya</th><th>Durum</th><th>Boyut</th></tr></thead><tbody>';
+        qHtml += pending.map(p => {
+          const k = `${String(p.course || '').toLowerCase()}|${String(p.name || '').toLowerCase()}`;
+          const fs = statusByKey.get(k) || (p.relPath ? statusByKey.get(String(p.relPath).toLowerCase()) : null);
+          const stHtml = fs ? fileStatusBadge(fs.status, fs.reason) : '<span class="badge badge-muted">Bekliyor</span>';
+          return `<tr><td>${esc(p.course)}</td><td>${esc(p.name)}</td><td>${stHtml}</td><td>${esc(p.sizeKB)} KB</td></tr>`;
+        }).join('');
+        qHtml += '</tbody></table>';
+      }
+      const removedEntries = ((data.queueOverrides || {}).removed || []);
+      if (removedEntries.length) {
+        qHtml += '<div style="margin-top:10px; font-size:12px; color:var(--muted);">Kuyruktan çıkarılanlar:</div>';
+        qHtml += '<table><thead><tr><th>Ders</th><th>Dosya</th><th>İşlem</th></tr></thead><tbody>';
+        qHtml += removedEntries.map(entry => {
+          let c = '';
+          let f = '';
+          if (typeof entry === 'string' && entry.includes('|')) {
+            const parts = entry.split('|');
+            c = parts[0] || '';
+            f = parts.slice(1).join('|') || '';
+          } else if (entry && typeof entry === 'object') {
+            c = entry.course || entry.Course || '';
+            f = entry.fileName || entry.FileName || '';
+          }
+          return `<tr><td>${esc(c)}</td><td>${esc(f)}</td><td><button class="btn-sm" data-course="${esc(c)}" data-filename="${esc(f)}" onclick="queueItemAction('restore', this)">↩ Geri Al</button></td></tr>`;
+        }).join('');
         qHtml += '</tbody></table>';
       }
       if (!qHtml) qHtml = '<div class="empty">Bekleyen dosya veya kuyruk öğesi yok.</div>';
@@ -909,12 +1056,74 @@
       }
     }
 
+    async function postJson(url, payload, btnEl = null, busyText = '⏳ İşleniyor...') {
+      const prevText = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = busyText;
+      }
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload || {})
+        });
+        const data = await res.json();
+        showToast(data.message || (data.ok ? 'Tamamlandı' : 'İşlem başarısız'), !data.ok);
+        await fetchStatus(false);
+        return data;
+      } catch (e) {
+        logPanelEvent('HATA', `${url}: ${e}`);
+        showToast('İstek gönderilemedi: ' + e, true);
+        return null;
+      } finally {
+        if (btnEl) {
+          btnEl.textContent = prevText;
+          btnEl.disabled = false;
+        }
+      }
+    }
+
+    async function togglePauseLock() {
+      const curPaused = Boolean(lastData && lastData.lock && lastData.lock.paused);
+      await postJson('/api/lock/pause', { paused: !curPaused });
+    }
+
+    async function clearStaleLock() {
+      await postJson('/api/lock/clear', {});
+    }
+
+    async function probeQuota(btnEl = null) {
+      await postJson('/api/quota/probe', {}, btnEl, '⏳ Test Ediliyor...');
+    }
+
+    async function toggleManualQuotaLock(btnEl = null) {
+      const curLocked = Boolean(lastData && lastData.quota && lastData.quota.manualLock);
+      await postJson('/api/quota/probe', { manualLock: !curLocked }, btnEl, '⏳ Güncelleniyor...');
+    }
+
+    async function rescanQueue(btnEl = null) {
+      await postJson('/api/queue/reorder', { action: 'rescan' }, btnEl, '⏳ Taranıyor...');
+    }
+
+    async function queueItemAction(action, btnEl) {
+      if (!btnEl) return;
+      const course = btnEl.dataset.course || '';
+      const fileName = btnEl.dataset.filename || '';
+      await postJson('/api/queue/reorder', { action, course, fileName }, btnEl, '⏳');
+    }
+
     fetchStatus(true);
     setInterval(() => {
       if (document.getElementById('autoRefresh').checked) {
         fetchStatus(false);
       }
     }, 3000);
+    setInterval(() => {
+      if (lastData && lastData.quota && lastData.quota.paused) {
+        renderQuotaCard(lastData.quota);
+      }
+    }, 1000);
   </script>
 </body>
 </html>

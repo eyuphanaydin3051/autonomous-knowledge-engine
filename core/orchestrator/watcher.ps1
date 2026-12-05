@@ -5,12 +5,14 @@
 param(
     [string]$ConfigPath = "",
 
-    [ValidateSet("CourseLoop", "HomeworkLoop", "NewFileWatch", "DailyAudit", "Organize")]
+    [ValidateSet("CourseLoop", "HomeworkLoop", "NewFileWatch", "DailyAudit", "Organize", "NightPipeline", "QuotaProbe")]
     [string]$Mode = "NewFileWatch",
 
     [string]$Course = "",
 
-    [int]$WindowMinutes = 45
+    [int]$WindowMinutes = 45,
+
+    [switch]$VerifySync
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -29,20 +31,48 @@ $MdCacheDir    = $Cfg.MdCacheDir
 if (-not (Test-Path -LiteralPath $ScriptDir)) { New-Item -ItemType Directory -Path $ScriptDir -Force | Out-Null }
 if (-not (Test-Path -LiteralPath $MdCacheDir)) { New-Item -ItemType Directory -Path $MdCacheDir -Force | Out-Null }
 
-$LogFile       = Join-Path $ScriptDir "izleyici.log"
-$LiveLogFile   = Join-Path $ScriptDir "canli-cikti.log"
-$LockFile      = Join-Path $ScriptDir ".running.lock"
-$QueueFile     = Join-Path $ScriptDir "oncelik-kuyrugu.json"
-$SessionsFile  = Join-Path $ScriptDir "oturumlar.json"
-$TriageLogFile = Join-Path $ScriptDir "triyaj-kayitlari.json"
-$GeminiPauseFile = Join-Path $ScriptDir ".gemini-quota-pause.json"
-$AuditRetryFile  = Join-Path $ScriptDir "tekrar-denetim-kuyrugu.json"
+$LogFile           = Join-Path $ScriptDir "izleyici.log"
+$LiveLogFile       = Join-Path $ScriptDir "canli-cikti.log"
+$LockFile          = Join-Path $ScriptDir ".running.lock"
+$PauseLockFile     = Join-Path $ScriptDir ".pause.lock"
+$QueueFile         = Join-Path $ScriptDir "oncelik-kuyrugu.json"
+$QueueSettingsFile = Join-Path $ScriptDir "kuyruk-ayarlar.json"
+$FileStatusesFile  = Join-Path $ScriptDir "dosya-durumlari.json"
+$SessionsFile      = Join-Path $ScriptDir "oturumlar.json"
+$TriageLogFile     = Join-Path $ScriptDir "triyaj-kayitlari.json"
+$GeminiPauseFile   = Join-Path $ScriptDir ".gemini-quota-pause.json"
+$AuditRetryFile    = Join-Path $ScriptDir "tekrar-denetim-kuyrugu.json"
 
 $AgyExe        = $Cfg.Paths.AgyExe
 $MarkItDownExe = $Cfg.Paths.MarkItDownExe
 $PdflatexExe   = if ($Cfg.Paths.PdflatexExe) { $Cfg.Paths.PdflatexExe } else { "pdflatex" }
 $MatlabExe     = $Cfg.Paths.MatlabExe
-$LockTtlMin    = [int]$Cfg.Scheduler.LockTtlMinutes
+$SevenZipExe   = ""
+if ($Cfg.Paths.SevenZipExe) {
+    $SevenZipExe = [string]$Cfg.Paths.SevenZipExe
+} elseif ($Cfg.Paths.sevenzip_exe) {
+    $SevenZipExe = [string]$Cfg.Paths.sevenzip_exe
+}
+if ([string]::IsNullOrWhiteSpace($SevenZipExe)) {
+    $szCmd = Get-Command 7z -ErrorAction SilentlyContinue
+    if ($szCmd) { $SevenZipExe = $szCmd.Source }
+}
+$LockTtlMin       = [int]$Cfg.Scheduler.LockTtlMinutes
+$SyncStabilitySec = 4
+if ($null -ne $Cfg.Scheduler.SyncStabilitySeconds) {
+    $SyncStabilitySec = [int]$Cfg.Scheduler.SyncStabilitySeconds
+} elseif ($null -ne $Cfg.Scheduler.sync_stability_seconds) {
+    $SyncStabilitySec = [int]$Cfg.Scheduler.sync_stability_seconds
+}
+if ($SyncStabilitySec -lt 1) { $SyncStabilitySec = 1 }
+if ($SyncStabilitySec -gt 15) { $SyncStabilitySec = 15 }
+$MaxArchiveDepth  = 2
+
+$script:FileStatusMap         = [ordered]@{}
+$script:SyncPendingLogged     = @{}
+$script:SyncPendingThisRun    = @{}
+$script:VerifiedStableThisRun = @{}
+$script:PauseLogged           = $false
 
 $Courses = @()
 if ($Ws.courses) { $Courses = @($Ws.courses | ForEach-Object { [string]$_ }) }
@@ -106,8 +136,14 @@ function Test-IsExamPackFile([System.IO.FileInfo]$FileInfo) {
 
 function Acquire-Lock {
     if (Test-Path -LiteralPath $LockFile) {
+        $rawLock = ""
+        try { $rawLock = (Get-Content -LiteralPath $LockFile -Raw -Encoding UTF8).Trim() } catch { $rawLock = "" }
         $lockedPid = 0
-        try { $lockedPid = [int]((Get-Content -LiteralPath $LockFile -Raw -Encoding UTF8).Trim()) } catch { $lockedPid = 0 }
+        if ($rawLock -match "PID[:=]\s*(\d+)") {
+            $lockedPid = [int]$matches[1]
+        } elseif ($rawLock -match "^\d+$") {
+            $lockedPid = [int]$rawLock
+        }
         $procAlive = $false
         if ($lockedPid -gt 0) {
             $proc = Get-Process -Id $lockedPid -ErrorAction SilentlyContinue
@@ -116,6 +152,12 @@ function Acquire-Lock {
             }
         }
         $age = (Get-Date) - (Get-Item -LiteralPath $LockFile).LastWriteTime
+        if ($rawLock -match "Started[:=]\s*([^|\r\n]+)") {
+            try {
+                $parsedStart = [datetime]::Parse($matches[1].Trim())
+                $age = (Get-Date) - $parsedStart
+            } catch { }
+        }
         if ($procAlive -and ($age.TotalMinutes -lt $LockTtlMin)) {
             Write-Log "Baska bir agy islemi devam ediyor (lock aktif, PID: $lockedPid), atlaniyor."
             return $false
@@ -123,7 +165,8 @@ function Acquire-Lock {
         Write-Log "[BAYAT_KILIT_TEMIZLENDI] Onceki surec (PID: $lockedPid) artik calismiyor veya suresi doldu; kilit sifirlandi."
         Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
     }
-    Set-Content -Path $LockFile -Value $PID -Encoding UTF8
+    $lockPayload = "PID=$PID|Mode=$Mode|Started=$((Get-Date).ToString('o'))"
+    Set-Content -Path $LockFile -Value $lockPayload -Encoding UTF8
     return $true
 }
 
@@ -131,12 +174,133 @@ function Release-Lock {
     Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
 }
 
+function Test-PauseRequested {
+    if (Test-Path -LiteralPath $PauseLockFile) {
+        if (-not $script:PauseLogged) {
+            Write-Log "[GUVENLI_DURAKLAT_AKTIF] .pause.lock tespit edildi; yeni LLM gorevi baslatilmadan duraklatiliyor."
+            $script:PauseLogged = $true
+        }
+        return $true
+    }
+    return $false
+}
+
+function Get-WorkspaceRelPath([string]$FullPath) {
+    if ([string]::IsNullOrWhiteSpace($FullPath)) { return "" }
+    $normRoot = $RootDir.TrimEnd('\', '/')
+    if ($FullPath.StartsWith($normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return ($FullPath.Substring($normRoot.Length).TrimStart('\', '/') -replace '\\', '/')
+    }
+    return ([System.IO.Path]::GetFileName($FullPath))
+}
+
+function Set-FileStatusEntry(
+    [string]$CourseName,
+    [System.IO.FileInfo]$FileInfo,
+    [string]$Status,
+    [string]$Reason = ""
+) {
+    if ($null -eq $FileInfo) { return }
+    $relPath = Get-WorkspaceRelPath $FileInfo.FullName
+    $key = "$CourseName|$relPath"
+    $script:FileStatusMap[$key] = [PSCustomObject]@{
+        course    = $CourseName
+        fileName  = $FileInfo.Name
+        relPath   = $relPath
+        status    = $Status
+        reason    = $Reason
+        updatedAt = (Get-Date).ToString("o")
+    }
+}
+
+function Save-FileStatuses {
+    $items = @($script:FileStatusMap.Values)
+    $json = ConvertTo-Json -InputObject @($items) -Depth 4
+    if ([string]::IsNullOrWhiteSpace($json)) { $json = "[]" }
+    Set-Content -Path $FileStatusesFile -Value $json -Encoding UTF8
+}
+
+function Test-FileSyncStable([System.IO.FileInfo]$FileInfo) {
+    if ($null -eq $FileInfo) { return $false }
+    $path = $FileInfo.FullName
+    if ([string]::IsNullOrWhiteSpace($path) -or (-not (Test-Path -LiteralPath $path))) { return $false }
+
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    } catch {
+        return $false
+    } finally {
+        if ($fs) { $fs.Dispose() }
+    }
+
+    try {
+        $freshInfo = New-Object System.IO.FileInfo($path)
+        if (-not $freshInfo.Exists) { return $false }
+        $ageSec = ((Get-Date) - $freshInfo.LastWriteTime).TotalSeconds
+        if ($VerifySync -or ($ageSec -lt 120)) {
+            $len1 = $freshInfo.Length
+            $utc1 = $freshInfo.LastWriteTimeUtc
+            Start-Sleep -Seconds $SyncStabilitySec
+            $reInfo = New-Object System.IO.FileInfo($path)
+            if (-not $reInfo.Exists) { return $false }
+            if (($reInfo.Length -ne $len1) -or ($reInfo.LastWriteTimeUtc -ne $utc1)) {
+                return $false
+            }
+            $fs2 = $null
+            try {
+                $fs2 = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+            } finally {
+                if ($fs2) { $fs2.Dispose() }
+            }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Assert-SyncStableOrRecord([string]$CourseName, [System.IO.FileInfo]$FileInfo) {
+    if ($null -eq $FileInfo) { return $false }
+    $path = $FileInfo.FullName
+    if ($script:SyncPendingThisRun.ContainsKey($path)) {
+        return $false
+    }
+    $sig = "$($FileInfo.Length)|$($FileInfo.LastWriteTimeUtc.Ticks)"
+    if ($script:VerifiedStableThisRun.ContainsKey($path) -and ($script:VerifiedStableThisRun[$path] -eq $sig)) {
+        $fsQuick = $null
+        try {
+            $fsQuick = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+            return $true
+        } catch {
+            $script:VerifiedStableThisRun.Remove($path)
+        } finally {
+            if ($fsQuick) { $fsQuick.Dispose() }
+        }
+    }
+    if (Test-FileSyncStable $FileInfo) {
+        $latest = New-Object System.IO.FileInfo($path)
+        if ($latest.Exists) {
+            $script:VerifiedStableThisRun[$path] = "$($latest.Length)|$($latest.LastWriteTimeUtc.Ticks)"
+            return $true
+        }
+    }
+    $script:SyncPendingThisRun[$path] = $true
+    if (-not $script:SyncPendingLogged.ContainsKey($path)) {
+        Write-Log "[SYNC_BEKLEMEDE] Dosya kilitli veya senkronize ediliyor, atlaniyor: $CourseName / $($FileInfo.Name)"
+        $script:SyncPendingLogged[$path] = $true
+    }
+    Set-FileStatusEntry $CourseName $FileInfo "SyncPending" "File locked or actively syncing"
+    return $false
+}
+
 function Get-RawFiles([string]$CourseName) {
     $pendingRoot = Join-Path $RootDir "$CourseName\00_Ham_Materyaller\Islenmeyi_Bekleyenler"
     if (-not (Test-Path -LiteralPath $pendingRoot)) {
         return @()
     }
-    return @(Get-ChildItem -Recurse -File -Path $pendingRoot | Where-Object { $AllowedExts -contains $_.Extension.ToLower() })
+    $files = @(Get-ChildItem -Recurse -File -Path $pendingRoot | Where-Object { $AllowedExts -contains $_.Extension.ToLower() })
+    return @($files | Where-Object { Assert-SyncStableOrRecord $CourseName $_ })
 }
 
 function Has-CompletedPdf([string]$CourseName, [string]$BaseName) {
@@ -257,6 +421,9 @@ function Save-AgySessionRecord([string]$TargetDesc, [string]$Model, [string]$Con
 }
 
 function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 15) {
+    if (Test-PauseRequested) {
+        return $false
+    }
     if ([string]::IsNullOrWhiteSpace($AgyExe) -or (-not (Test-Path -LiteralPath $AgyExe))) {
         Write-Log "HATA: agy.exe bulunamadi: $AgyExe"
         return $false
@@ -363,19 +530,188 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     return $false
 }
 
+function Get-QuotaPauseData {
+    if (-not (Test-Path -LiteralPath $GeminiPauseFile)) { return $null }
+    try {
+        $raw = Get-Content -LiteralPath $GeminiPauseFile -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        return ($raw | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Save-QuotaPauseData(
+    [datetime]$PausedAt,
+    [datetime]$RetryAfter,
+    [int]$BackoffStep,
+    [string]$ErrorCode,
+    [bool]$ManualLock = $false
+) {
+    $pIso = $PausedAt.ToString("o")
+    $rIso = $RetryAfter.ToString("o")
+    $obj = [PSCustomObject]@{
+        paused_at    = $pIso
+        retry_after  = $rIso
+        backoff_step = $BackoffStep
+        error_code   = $ErrorCode
+        manual_lock  = $ManualLock
+        PausedAt     = $pIso
+        PauseUntil   = $rIso
+        Reason       = "GEMINI_SHARED_QUOTA_EXHAUSTED ($ErrorCode)"
+    }
+    $obj | ConvertTo-Json -Depth 3 | Set-Content -Path $GeminiPauseFile -Encoding UTF8
+}
+
+function Invoke-QuotaProbe {
+    $pauseData = Get-QuotaPauseData
+    if ($pauseData -and ($pauseData.manual_lock -eq $true)) {
+        Write-Log "[KOTA_PROBE_KILITLI] manual_lock aktif; kota testi atlandi."
+        return [PSCustomObject]@{
+            ok          = $false
+            reason      = "manual_lock"
+            manual_lock = $true
+            checked_at  = (Get-Date).ToString("o")
+        }
+    }
+
+    if (-not (Test-InternetConnection)) {
+        return [PSCustomObject]@{
+            ok         = $false
+            reason     = "offline"
+            checked_at = (Get-Date).ToString("o")
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($AgyExe) -or (-not (Test-Path -LiteralPath $AgyExe))) {
+        return [PSCustomObject]@{
+            ok         = $false
+            reason     = "agy_not_found"
+            checked_at = (Get-Date).ToString("o")
+        }
+    }
+
+    $probeModel = if ($Cfg.Models.LightPrimary) { [string]$Cfg.Models.LightPrimary } else { "gemini-4-hydrogen-low" }
+    $argStr = '-p "Reply with OK." --model ' + $probeModel + ' --output-format json'
+    $code = 1
+    $stdOut = ""
+    $errOut = ""
+    $proc = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $AgyExe
+        $psi.Arguments = $argStr
+        $psi.WorkingDirectory = $RootDir
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $finished = $proc.WaitForExit(15000)
+        if (-not $finished) {
+            try { & taskkill /PID $($proc.Id) /T /F 2>&1 | Out-Null } catch { }
+            $code = 124
+        } else {
+            $proc.WaitForExit()
+            $code = $proc.ExitCode
+        }
+        try {
+            if ($outTask.IsCompleted) { $stdOut = $outTask.Result }
+            if ($errTask.IsCompleted) { $errOut = $errTask.Result }
+        } catch { }
+    } catch {
+        $code = 1
+        $errOut = $_.Exception.Message
+    } finally {
+        if ($proc) { $proc.Dispose() }
+    }
+
+    $now = Get-Date
+    if ($code -eq 0) {
+        if (Test-Path -LiteralPath $GeminiPauseFile) {
+            Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
+        }
+        Write-Log "[KOTA_PROBE_BASARILI] Model '$probeModel' yanit verdi; birincil Gemini havuzu acildi."
+        return [PSCustomObject]@{
+            ok         = $true
+            reason     = "ok"
+            model      = $probeModel
+            exit_code  = 0
+            cleared    = $true
+            checked_at = $now.ToString("o")
+        }
+    }
+
+    $prevStep = 0
+    $pausedAt = $now
+    if ($pauseData) {
+        if ($null -ne $pauseData.backoff_step) {
+            try { $prevStep = [int]$pauseData.backoff_step } catch { $prevStep = 0 }
+        }
+        $pStr = if ($pauseData.paused_at) { [string]$pauseData.paused_at } elseif ($pauseData.PausedAt) { [string]$pauseData.PausedAt } else { "" }
+        if ($pStr) {
+            try { $pausedAt = [datetime]::Parse($pStr) } catch { $pausedAt = $now }
+        }
+    }
+    $nextStep = if ($prevStep -ge 1) { $prevStep + 1 } else { 1 }
+    $backoffMin = if ($nextStep -le 1) { 30 } else { 60 }
+    $combinedErr = "$errOut`n$stdOut"
+    $errCode = if ($combinedErr -match "(?i)RESOURCE_EXHAUSTED") {
+        "RESOURCE_EXHAUSTED"
+    } elseif ($combinedErr -match "429") {
+        "429"
+    } elseif ($code -eq 124) {
+        "TIMEOUT"
+    } else {
+        "EXIT_$code"
+    }
+
+    $retryAt = $now.AddMinutes($backoffMin)
+    Save-QuotaPauseData -PausedAt $pausedAt -RetryAfter $retryAt -BackoffStep $nextStep -ErrorCode $errCode -ManualLock $false
+    Write-Log ("[KOTA_PROBE_BASARISIZ] Model '$probeModel' probe basarisiz (ExitCode: $code, Error: $errCode); yeni deneme " + $retryAt.ToString("yyyy-MM-dd HH:mm") + " (step=$nextStep, ${backoffMin}dk).")
+    return [PSCustomObject]@{
+        ok           = $false
+        reason       = "probe_failed"
+        model        = $probeModel
+        exit_code    = $code
+        error_code   = $errCode
+        backoff_step = $nextStep
+        retry_after  = $retryAt.ToString("o")
+        checked_at   = $now.ToString("o")
+    }
+}
+
 function Test-GeminiQuotaPaused {
     if (-not (Test-Path -LiteralPath $GeminiPauseFile)) { return $false }
     try {
-        $data = Get-Content -LiteralPath $GeminiPauseFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        $until = [datetime]::Parse($data.PauseUntil)
-        if ((Get-Date) -lt $until) {
+        $data = Get-QuotaPauseData
+        if ($null -eq $data) {
+            Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
+            return $false
+        }
+        if ($data.manual_lock -eq $true) {
             return $true
         }
-        Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
+        $retryStr = if ($data.retry_after) { [string]$data.retry_after } elseif ($data.PauseUntil) { [string]$data.PauseUntil } else { "" }
+        if ([string]::IsNullOrWhiteSpace($retryStr)) {
+            Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
+            return $false
+        }
+        $retryAfter = [datetime]::Parse($retryStr)
+        if ((Get-Date) -lt $retryAfter) {
+            return $true
+        }
+        $probeRes = Invoke-QuotaProbe
+        if ($probeRes -and ($probeRes.ok -eq $true)) {
+            return $false
+        }
+        return $true
     } catch {
         Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
+        return $false
     }
-    return $false
 }
 
 function Set-GeminiQuotaPauseFromLog {
@@ -384,28 +720,35 @@ function Set-GeminiQuotaPauseFromLog {
     $raw = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8
     if ($raw -notmatch "(?i)(RESOURCE_EXHAUSTED|Individual quota reached|429)") { return }
 
-    $pauseHours = 4.0
+    $existing = Get-QuotaPauseData
+    $prevStep = 0
+    $manualLock = $false
+    if ($existing) {
+        if ($null -ne $existing.backoff_step) {
+            try { $prevStep = [int]$existing.backoff_step } catch { $prevStep = 0 }
+        }
+        if ($existing.manual_lock -eq $true) { $manualLock = $true }
+    }
+
+    $backoffStep = if ($prevStep -ge 1) { $prevStep + 1 } else { 1 }
+    $backoffMin = if ($backoffStep -le 1) { 30 } else { 60 }
+    $delaySec = $backoffMin * 60
+
     if ($raw -match "Resets in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?") {
         $h = if ($matches[1]) { [int]$matches[1] } else { 0 }
         $m = if ($matches[2]) { [int]$matches[2] } else { 0 }
         $s = if ($matches[3]) { [int]$matches[3] } else { 0 }
         $totalSec = ($h * 3600) + ($m * 60) + $s
         if ($totalSec -gt 0) {
-            $pauseUntil = (Get-Date).AddSeconds($totalSec)
-        } else {
-            $pauseUntil = (Get-Date).AddHours($pauseHours)
+            $delaySec = [Math]::Min($totalSec, $backoffMin * 60)
         }
-    } else {
-        $pauseUntil = (Get-Date).AddHours($pauseHours)
     }
 
-    $obj = [PSCustomObject]@{
-        PausedAt   = (Get-Date).ToString("o")
-        PauseUntil = $pauseUntil.ToString("o")
-        Reason     = "GEMINI_SHARED_QUOTA_EXHAUSTED (429)"
-    }
-    $obj | ConvertTo-Json | Set-Content -Path $GeminiPauseFile -Encoding UTF8
-    Write-Log ("[GEMINI_ORTAK_KOTA_BEKLEME] Gemini ortak kotasi doldu; " + $pauseUntil.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar dogrudan yedek modeller kullanilacak.")
+    $errCode = if ($raw -match "(?i)RESOURCE_EXHAUSTED") { "RESOURCE_EXHAUSTED" } else { "429" }
+    $now = Get-Date
+    $pauseUntil = $now.AddSeconds($delaySec)
+    Save-QuotaPauseData -PausedAt $now -RetryAfter $pauseUntil -BackoffStep $backoffStep -ErrorCode $errCode -ManualLock $manualLock
+    Write-Log ("[GEMINI_ORTAK_KOTA_BEKLEME] Gemini ortak kotasi doldu ($errCode, step=$backoffStep); " + $pauseUntil.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar yedek modeller kullanilacak.")
 }
 
 function Add-AuditRetryRecord([string]$ReportPath) {
@@ -797,7 +1140,9 @@ function Sync-MarkItDownCache([int]$MaxPdfPerRun = 8) {
     Get-ChildItem -File -Path $RootDir -ErrorAction SilentlyContinue | Where-Object {
         ($_.Name -notmatch $RootProtectedPattern) -and ($OfficeCacheExts -contains $_.Extension.ToLower())
     } | ForEach-Object {
-        [void](Ensure-MarkItDownSidecar $_ "Root")
+        if (Assert-SyncStableOrRecord "Root" $_) {
+            [void](Ensure-MarkItDownSidecar $_ "Root")
+        }
     }
 
     foreach ($c in $Courses) {
@@ -812,7 +1157,9 @@ function Sync-MarkItDownCache([int]$MaxPdfPerRun = 8) {
             Get-ChildItem -Recurse -File -Path $sd -ErrorAction SilentlyContinue | Where-Object {
                 $OfficeCacheExts -contains $_.Extension.ToLower()
             } | ForEach-Object {
-                [void](Ensure-MarkItDownSidecar $_ $c)
+                if (Assert-SyncStableOrRecord $c $_) {
+                    [void](Ensure-MarkItDownSidecar $_ $c)
+                }
             }
         }
     }
@@ -835,6 +1182,7 @@ function Sync-MarkItDownCache([int]$MaxPdfPerRun = 8) {
     $pdfDone = 0
     foreach ($job in $pdfJobs) {
         if ($pdfDone -ge $MaxPdfPerRun) { break }
+        if (-not (Assert-SyncStableOrRecord $job.Scope $job.File)) { continue }
         $cp = Get-MarkItDownCachePath $job.File $job.Scope
         $needsBuild = (-not (Test-Path -LiteralPath $cp)) -or ((Get-Item -LiteralPath $cp).LastWriteTimeUtc -lt $job.File.LastWriteTimeUtc)
         if ($needsBuild) {
@@ -873,9 +1221,13 @@ function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
 
     $done = 0
     foreach ($item in ($candidates | Select-Object -First $MaxItems)) {
+        if (Test-PauseRequested) { break }
         $f = $item.File
         $courseLabel = if ($item.Course) { $item.Course } else { "Belirsiz (Kok Dizin)" }
         $triageScope = if ($item.Course) { $item.Course } else { "Root" }
+        if (-not (Assert-SyncStableOrRecord $triageScope $f)) { continue }
+        Set-FileStatusEntry $triageScope $f "Processing" "Media/scattered triage"
+        Save-FileStatuses
         $triageHint  = Get-SidecarPromptHint $f $triageScope "Triage"
         $prompt = "Daginik dosya / gorsel / sunum triyaji gorevi: '$($f.FullName)' (Mevcut konum/ders: $courseLabel). " +
                   "Bu dosyayi dogrudan oku/incele (gorselse read_file ile goruntuyu analiz et, .pptx/.m/.pdf ise icerigini oku) ve ne olduguna karar ver: " +
@@ -900,15 +1252,45 @@ function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
     return $done
 }
 
-function Expand-PendingZips {
-    $syncExts = $AllowedExts + @(".xlsx", ".xlsm", ".m")
-    $zipJobs = @()
+function Expand-SingleArchive(
+    [System.IO.FileInfo]$ArchiveFile,
+    [string]$DestDir,
+    [string]$CourseName
+) {
+    if ($null -eq $ArchiveFile) { return $false }
+    $ext = $ArchiveFile.Extension.ToLower()
+    if ($ext -eq ".zip") {
+        Expand-Archive -LiteralPath $ArchiveFile.FullName -DestinationPath $DestDir -Force -ErrorAction Stop
+        return $true
+    }
+    if ($ext -in @(".rar", ".7z")) {
+        $szOk = (-not [string]::IsNullOrWhiteSpace($SevenZipExe)) -and ((Test-Path -LiteralPath $SevenZipExe) -or [bool](Get-Command $SevenZipExe -ErrorAction SilentlyContinue))
+        if (-not $szOk) {
+            Write-Log "[ARSIV_ARACI_YOK] $CourseName / $($ArchiveFile.Name) acilamadi (7z.exe bulunamadi); dosya atlaniyor."
+            Set-FileStatusEntry $CourseName $ArchiveFile "Skipped" "7z.exe missing for $ext archive"
+            return $false
+        }
+        $out = & $SevenZipExe x -y "-o$DestDir" "$($ArchiveFile.FullName)" 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "7z cikis kodu: $LASTEXITCODE ($($out -join ' '))"
+        }
+        return $true
+    }
+    return $false
+}
 
-    Get-ChildItem -File -Path $RootDir -Filter "*.zip" -ErrorAction SilentlyContinue | ForEach-Object {
+function Expand-PendingArchives {
+    $syncExts    = $AllowedExts + @(".xlsx", ".xlsm", ".m")
+    $archiveExts = @(".zip", ".rar", ".7z")
+    $archiveJobs = @()
+
+    Get-ChildItem -File -Path $RootDir -ErrorAction SilentlyContinue | Where-Object {
+        $archiveExts -contains $_.Extension.ToLower()
+    } | ForEach-Object {
         if ($_.Name -match $RootProtectedPattern) { return }
         $matchedCourse = Resolve-CourseFromFileName $_.Name
         if ($matchedCourse -and ($Courses -contains $matchedCourse)) {
-            $zipJobs += [PSCustomObject]@{ Course = $matchedCourse; File = $_ }
+            $archiveJobs += [PSCustomObject]@{ Course = $matchedCourse; File = $_ }
         }
     }
 
@@ -919,63 +1301,112 @@ function Expand-PendingZips {
         $doneDir    = Join-Path $hamPath "Islenenler"
 
         if (Test-Path -LiteralPath $courseRoot) {
-            Get-ChildItem -File -Path $courseRoot -Filter "*.zip" -ErrorAction SilentlyContinue | ForEach-Object {
-                $zipJobs += [PSCustomObject]@{ Course = $c; File = $_ }
+            Get-ChildItem -File -Path $courseRoot -ErrorAction SilentlyContinue | Where-Object {
+                $archiveExts -contains $_.Extension.ToLower()
+            } | ForEach-Object {
+                $archiveJobs += [PSCustomObject]@{ Course = $c; File = $_ }
             }
         }
         if (Test-Path -LiteralPath $hamPath) {
-            Get-ChildItem -Recurse -File -Path $hamPath -Filter "*.zip" -ErrorAction SilentlyContinue | Where-Object {
+            Get-ChildItem -Recurse -File -Path $hamPath -ErrorAction SilentlyContinue | Where-Object {
+                ($archiveExts -contains $_.Extension.ToLower()) -and
                 ($_.FullName -notlike "$archiveDir\*") -and
                 ($_.FullName -notlike "$doneDir\*")
             } | ForEach-Object {
-                $zipJobs += [PSCustomObject]@{ Course = $c; File = $_ }
+                $archiveJobs += [PSCustomObject]@{ Course = $c; File = $_ }
             }
         }
     }
 
-    foreach ($job in $zipJobs) {
-        $c   = $job.Course
-        $zip = $job.File
-        if (-not (Test-Path -LiteralPath $zip.FullName)) { continue }
+    foreach ($job in $archiveJobs) {
+        $c    = $job.Course
+        $arch = $job.File
+        if (-not (Test-Path -LiteralPath $arch.FullName)) { continue }
+        if (-not (Assert-SyncStableOrRecord $c $arch)) { continue }
 
         $hamPath    = Join-Path $RootDir "$c\00_Ham_Materyaller"
         $pendingDir = Join-Path $hamPath "Islenmeyi_Bekleyenler"
         $doneDir    = Join-Path $hamPath "Islenenler"
         $archiveDir = Join-Path $hamPath "_Arsiv_Zipleri"
         $otherDir   = Join-Path $hamPath "_Diger_Dosyalar"
-        $tempDir    = Join-Path $env:TEMP ("ake_zip_" + [guid]::NewGuid().ToString("N"))
+        $tempDir1   = Join-Path $env:TEMP ("ake_arch1_" + [guid]::NewGuid().ToString("N"))
 
         try {
-            New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $tempDir -Force -ErrorAction Stop
+            New-Item -ItemType Directory -Path $tempDir1 -Force | Out-Null
+            if (-not (Expand-SingleArchive $arch $tempDir1 $c)) {
+                continue
+            }
 
             $extractedCount = 0
-            Get-ChildItem -Recurse -File -Path $tempDir -ErrorAction SilentlyContinue | ForEach-Object {
-                if ($_.FullName -match "(?i)(__MACOSX|\\.DS_Store$|\\Thumbs\\.db$)") { return }
-                $ext = $_.Extension.ToLower()
-                if ($syncExts -contains $ext) {
-                    $targetDir = if ($_.BaseName -match $SolutionPattern) { $doneDir } else { $pendingDir }
-                    Move-RawFileSafe $_ $targetDir
+            $layer1Files = @(Get-ChildItem -Recurse -File -Path $tempDir1 -ErrorAction SilentlyContinue)
+            foreach ($f1 in $layer1Files) {
+                if ($f1.FullName -match "(?i)(__MACOSX|\\\.DS_Store$|\\Thumbs\.db$)") { continue }
+                $ext1 = $f1.Extension.ToLower()
+                if ($archiveExts -contains $ext1) {
+                    if ($MaxArchiveDepth -ge 2) {
+                        $tempDir2 = Join-Path $env:TEMP ("ake_arch2_" + [guid]::NewGuid().ToString("N"))
+                        try {
+                            New-Item -ItemType Directory -Path $tempDir2 -Force | Out-Null
+                            if (-not (Expand-SingleArchive $f1 $tempDir2 $c)) {
+                                Move-RawFileSafe $f1 $otherDir
+                                continue
+                            }
+                            $layer2Files = @(Get-ChildItem -Recurse -File -Path $tempDir2 -ErrorAction SilentlyContinue)
+                            foreach ($f2 in $layer2Files) {
+                                if ($f2.FullName -match "(?i)(__MACOSX|\\\.DS_Store$|\\Thumbs\.db$)") { continue }
+                                $ext2 = $f2.Extension.ToLower()
+                                if ($archiveExts -contains $ext2) {
+                                    Write-Log "[ARSIV_DERINLIK_SINIRI] $c / $($f2.Name) maksimum arsiv derinligini ($MaxArchiveDepth) astigi icin acilmadi; arsive tasindi."
+                                    Move-RawFileSafe $f2 $archiveDir
+                                } elseif ($syncExts -contains $ext2) {
+                                    $targetDir = if ($f2.BaseName -match $SolutionPattern) { $doneDir } else { $pendingDir }
+                                    Move-RawFileSafe $f2 $targetDir
+                                    $extractedCount++
+                                } else {
+                                    Move-RawFileSafe $f2 $otherDir
+                                }
+                            }
+                        } catch {
+                            Write-Log "[UYARI] Ic arsiv acilamadi ($c / $($f1.Name)): $($_.Exception.Message)"
+                            if (Test-Path -LiteralPath $f1.FullName) { Move-RawFileSafe $f1 $otherDir }
+                        } finally {
+                            if (Test-Path -LiteralPath $tempDir2) {
+                                Remove-Item -LiteralPath $tempDir2 -Recurse -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                    } else {
+                        Write-Log "[ARSIV_DERINLIK_SINIRI] $c / $($f1.Name) derinlik siniri nedeniyle acilmadi."
+                        Move-RawFileSafe $f1 $archiveDir
+                    }
+                } elseif ($syncExts -contains $ext1) {
+                    $targetDir = if ($f1.BaseName -match $SolutionPattern) { $doneDir } else { $pendingDir }
+                    Move-RawFileSafe $f1 $targetDir
                     $extractedCount++
                 } else {
-                    Move-RawFileSafe $_ $otherDir
+                    Move-RawFileSafe $f1 $otherDir
                 }
             }
 
-            Move-RawFileSafe $zip $archiveDir
-            Write-Log "[ZIP_ACILDI] $c / $($zip.Name) -> $extractedCount dosya cikartildi, arsivlendi."
+            Move-RawFileSafe $arch $archiveDir
+            Write-Log "[ARSIV_ACILDI] $c / $($arch.Name) -> $extractedCount dosya cikartildi, arsivlendi."
         } catch {
-            Write-Log "[UYARI] Zip acilamadi ($c / $($zip.Name)): $($_.Exception.Message)"
+            Write-Log "[UYARI] Arsiv acilamadi ($c / $($arch.Name)): $($_.Exception.Message)"
         } finally {
-            if (Test-Path -LiteralPath $tempDir) {
-                Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $tempDir1) {
+                Remove-Item -LiteralPath $tempDir1 -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
     }
 }
 
+function Expand-PendingZips {
+    Expand-PendingArchives
+}
+
 function Sync-RawMaterialFolders {
-    Expand-PendingZips
+    $script:FileStatusMap = [ordered]@{}
+    $script:SyncPendingThisRun = @{}
+    Expand-PendingArchives
     $syncExts = $AllowedExts + @(".xlsx", ".xlsm", ".m")
 
     Get-ChildItem -File -Path $RootDir -ErrorAction SilentlyContinue | ForEach-Object {
@@ -984,6 +1415,7 @@ function Sync-RawMaterialFolders {
         if ($syncExts -notcontains $ext) { return }
         $matchedCourse = Resolve-CourseFromFileName $_.Name
         if ($matchedCourse -and ($Courses -contains $matchedCourse)) {
+            if (-not (Assert-SyncStableOrRecord $matchedCourse $_)) { return }
             $cHam     = Join-Path $RootDir "$matchedCourse\00_Ham_Materyaller"
             $cPending = Join-Path $cHam "Islenmeyi_Bekleyenler"
             $cDone    = Join-Path $cHam "Islenenler"
@@ -1011,6 +1443,7 @@ function Sync-RawMaterialFolders {
         $otherDir = Join-Path $hamPath "_Diger_Dosyalar"
         if (Test-Path -LiteralPath $rootPath) {
             Get-ChildItem -File -Path $rootPath | ForEach-Object {
+                if (-not (Assert-SyncStableOrRecord $c $_)) { return }
                 $ext = $_.Extension.ToLower()
                 if ($syncExts -contains $ext) {
                     if ($_.BaseName -match $SolutionPattern) {
@@ -1035,6 +1468,7 @@ function Sync-RawMaterialFolders {
                 ($_.FullName -notlike "$otherDir\*")
             }
             foreach ($f in $looseFiles) {
+                if (-not (Assert-SyncStableOrRecord $c $f)) { continue }
                 $ext = $f.Extension.ToLower()
                 if ($syncExts -notcontains $ext) {
                     Write-Log "[UYARI] Desteklenmeyen dosya turu (_Diger_Dosyalar'a alindi): $c / $($f.Name)"
@@ -1069,6 +1503,7 @@ function Sync-RawMaterialFolders {
         if (Test-Path -LiteralPath $pendingRoot) {
             $pendingFiles = Get-ChildItem -Recurse -File -Path $pendingRoot | Where-Object { $syncExts -contains $_.Extension.ToLower() }
             foreach ($f in $pendingFiles) {
+                if (-not (Assert-SyncStableOrRecord $c $f)) { continue }
                 if (Is-RawFileProcessed $c $f) {
                     $relDir = ""
                     if ($f.DirectoryName.Length -gt $pendingRoot.Length) {
@@ -1088,6 +1523,7 @@ function Sync-RawMaterialFolders {
             if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
         }
         Get-ChildItem -File -Path $latexRoot | ForEach-Object {
+            if (-not (Assert-SyncStableOrRecord $c $_)) { return }
             $ext = $_.Extension.ToLower()
             if ($ext -eq ".tex") {
                 Move-RawFileSafe $_ $texDir
@@ -1101,14 +1537,18 @@ function Sync-RawMaterialFolders {
         $konuRoot = Join-Path $rootPath "01_Konu_Anlatimlari"
         if (Test-Path -LiteralPath $konuRoot) {
             Get-ChildItem -File -Path $konuRoot -Filter "*.pdf" | ForEach-Object {
-                Move-RawFileSafe $_ $pdfKonuDir
+                if (Assert-SyncStableOrRecord $c $_) {
+                    Move-RawFileSafe $_ $pdfKonuDir
+                }
             }
         }
 
         $odevRoot = Join-Path $rootPath "02_Odev_Cozumleri"
         if (Test-Path -LiteralPath $odevRoot) {
             Get-ChildItem -File -Path $odevRoot -Filter "*.pdf" | ForEach-Object {
-                Move-RawFileSafe $_ $pdfOdevDir
+                if (Assert-SyncStableOrRecord $c $_) {
+                    Move-RawFileSafe $_ $pdfOdevDir
+                }
             }
         }
 
@@ -1122,15 +1562,22 @@ function Sync-RawMaterialFolders {
 
         if (Test-Path -LiteralPath $odevRoot) {
             Get-ChildItem -File -Path $odevRoot | ForEach-Object {
-                Move-RawFileSafe $_ (Join-Path $odevRoot $_.BaseName)
+                if (Assert-SyncStableOrRecord $c $_) {
+                    Move-RawFileSafe $_ (Join-Path $odevRoot $_.BaseName)
+                }
             }
         }
     }
 
     Sync-MarkItDownCache 8
+    Save-FileStatuses
 }
 
 function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$TargetFile, [string]$Label) {
+    if (Test-PauseRequested) { return $false }
+    Set-FileStatusEntry $CourseName $TargetFile "Processing" "Homework two-stage"
+    Save-FileStatuses
+
     $base    = $TargetFile.BaseName
     $odevDir = Join-Path $RootDir "$CourseName\02_Odev_Cozumleri\$base"
     if (-not (Test-Path -LiteralPath $odevDir)) { New-Item -ItemType Directory -Path $odevDir -Force | Out-Null }
@@ -1139,6 +1586,7 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
 
     $mdDone = (Test-Path -LiteralPath $mdPath) -and ((Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8) -match "<!--\s*TAMAMLANDI\s*-->")
     if (-not $mdDone) {
+        if (Test-PauseRequested) { return $false }
         $hwHint = Get-SidecarPromptHint $TargetFile $CourseName "Homework"
         $matlabCmdHint = if ($MatlabExe) { "$MatlabExe -batch" } else { "matlab -batch" }
         $p1 = "$Label tespit edildi: $($TargetFile.FullName). '$SkillSolverPath' kurallarini uygula. Sadece $CourseName\01_Konu_Anlatimlari, $CourseName\02_Odev_Cozumleri (onceki odevlere atif varsa) ve 00_Ham_Materyaller kaynaklarina dayanarak sorulari soru soru ve alt sistemleri sistem sistem (parca parca bolmeden, butunluklu sekilde) coz ve sonucu $mdPath dosyasina yazip sonuna <!-- TAMAMLANDI --> ekle. AI oldugu belli olan meta-uyari kutulari, 'Kaynaklar' listesi, 'ExitCode' gibi ifadeler ve yapay sablon basliklari KULLANMA; gercek ogrenci diliyle yaz. EGER odevde MATLAB kodu/simulasyon/grafik isteniyorsa Python/matplotlib ile taklit ETME; .m dosyalarini otomasyon/gizli pencere/export satirlari ve AI yorumlari olmadan sade ogrenci kodu olarak $odevDir\matlab\ altina yaz, disaridan yerel MATLAB ($matlabCmdHint) ile sararak calistirip 300 dpi PNG figurleri $odevDir\grafikler\ altina uret, gercek sayisal ciktilari, figur yollarini ve tam MATLAB kodunu $mdPath icine eksiksiz ekle. BU ASAMADA KESINLIKLE .tex olusturma ve pdflatex calistirma." + $hwHint
@@ -1147,6 +1595,7 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
     }
 
     if ($mdDone -and (-not (Has-CompletedPdf $CourseName $base))) {
+        if (Test-PauseRequested) { return $mdDone }
         $p2 = "Tamamlanmis odev cozumu: $mdPath. '$SkillLatexPath' kurallarini uygula (preambulde \renewcommand{\familydefault}{\sfdefault}, \begin{document} sonrasi \sffamily, \pagestyle{empty}, duzyazida gereksiz \texttt yok). Eger $odevDir\grafikler\ altinda MATLAB figurleri varsa \usepackage{graphicx} ile tam yolla gom; $mdPath icindeki MATLAB kodunu \usepackage{listings}, \usepackage{matlab-prettifier}, \usepackage{upquote} ile (style=Matlab-editor, upquote=true, columns=fullflexible, numbers=none, frame=none, breaklines=true) ekle. SADECE $texPath dosyasini yaz; pdflatex calistirma ve dosya tasima (sistem 0 tokenla derleyecek)."
         if (Invoke-HydrogenLowAgy $p2 "$CourseName / $($TargetFile.Name) (Asama 2 PDF)" 20) {
             [void](Compile-LatexZeroToken $texPath "$CourseName / $($TargetFile.Name)")
@@ -1157,6 +1606,7 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
 }
 
 function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
+    $qSettings = Get-QueueSettings
     $order = @()
     if ($PreferredCourse -and ($Courses -contains $PreferredCourse)) { $order += $PreferredCourse }
     foreach ($c in $Courses) {
@@ -1165,12 +1615,17 @@ function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
 
     $processed = 0
     while ($processed -lt $Limit) {
+        if (Test-PauseRequested) { break }
         $didOne = $false
         foreach ($c in $order) {
+            if (Test-PauseRequested) { break }
             $incomplete = Get-IncompleteMarkdownList $c "01_Konu_Anlatimlari"
-            $pending = Get-RawFiles $c | Where-Object {
-                ($_.BaseName -notmatch $HomeworkPattern) -and ($_.BaseName -notmatch $ProjectSkipPattern) -and (-not (Has-CompletedPdf $c $_.BaseName))
-            }
+            $pending = @(Get-RawFiles $c | Where-Object {
+                ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+                ($_.BaseName -notmatch $HomeworkPattern) -and
+                ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                (-not (Has-CompletedPdf $c $_.BaseName))
+            })
             if (($incomplete.Count -eq 0) -and ($pending.Count -eq 0)) { continue }
 
             $wf = Get-WorkflowName $c
@@ -1178,6 +1633,10 @@ function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
             $wfHint = if (Test-Path -LiteralPath $wfPath) { "'$wfPath' dosyasindaki kurallari ve " } else { "" }
             $targetName = if ($incomplete.Count -gt 0) { $incomplete[0].Name + " (devam)" } else { $pending[0].Name }
             $topicHint = if ($incomplete.Count -eq 0 -and $pending.Count -gt 0) { Get-SidecarPromptHint $pending[0] $c "Topic" } else { "" }
+            if ($incomplete.Count -eq 0 -and $pending.Count -gt 0) {
+                Set-FileStatusEntry $c $pending[0] "Processing" "Old topic batch"
+                Save-FileStatuses
+            }
             $prompt = "${wfHint}'$SkillSummaryPath' ve '$SkillLatexPath' becerilerindeki kurallari eksiksiz uygula (ders: $c, hedef: $targetName). En fazla 1 dosya isle ve pdflatex ile 2 kez derleyerek PDF uret." + $topicHint
             if (-not (Invoke-HydrogenStandardAgy $prompt "$c / $targetName" 20)) {
                 return $processed
@@ -1332,6 +1791,7 @@ function Run-DailyAudit {
     $unauditedDiagramFiles = @($unauditedDiagramFiles | Where-Object { $reportAuditTargets -notcontains $_ })
 
     if (($recentFiles.Count -eq 0) -and ($mechIssues.Count -eq 0) -and ($unauditedDiagramFiles.Count -eq 0) -and ($reportAuditTargets.Count -eq 0)) {
+        if (Test-PauseRequested) { return }
         Write-Log "Son 24 saatte yeni dosya, mekanik sorun ve denetlenmemis diyagram/rapor dosyasi bulunamadi, gece denetimi atlandi; yalnizca ozet PDF uretilecek."
         $quietPrompt = "Son 24 saatte ($dateTag) yeni dokuman uretilmedi. '$SkillLatexPath' kurallarina uygun (\usepackage{lmodern}, \usepackage{hyperref}, \begin{document} sonrasi \sffamily) kisa bir Gunluk Ozet .tex dosyasini $summaryTex yoluna yaz, $ScriptDir icinde pdflatex ile 2 kez derleyip PDF olustur, olusan PDF'i '$summaryPdf' yoluna tasi ve $ScriptDir icindeki gecici .aux/.log/.out/.toc/.tex dosyalarini sil."
         [void](Invoke-HydrogenStandardAgy $quietPrompt "Gunluk Ozet PDF ($dateTag)" 20)
@@ -1344,6 +1804,7 @@ function Run-DailyAudit {
     $needsRevision = $false
 
     if (($allAuditTargets.Count -gt 0) -or ($mechIssues.Count -gt 0)) {
+        if (Test-PauseRequested) { return }
         $recentText = if ($allAuditTargets.Count -gt 0) { ($allAuditTargets -join "`n- ") } else { "(Yok)" }
         $diagText   = if ($unauditedDiagramFiles.Count -gt 0) { ($unauditedDiagramFiles -join "`n- ") } else { "(Yeni veya guncellenmis denetlenmemis diyagram dosyasi yok)" }
         $mechText   = if ($mechIssues.Count -gt 0) { ($mechIssues -join "`n- ") } else { "Mekanik on taramada sorun tespit edilmedi (diyagram/graf ve icerik denetimi yapilacak)." }
@@ -1421,10 +1882,12 @@ Gorevin (ONCELIK SIRASIYLA):
     }
 
     $fixApplied = $false
-    if ($needsRevision) {
+    if ($needsRevision -and (-not (Test-PauseRequested))) {
         $fixPrompt = "Denetim raporu hazir: $reportPath. Rapordaki 'Revize Gerektiren Dosyalar' altindaki tum maddeleri ilgili .md ve .tex dosyalarinda yuksek kaliteyle duzelt. 1. ONCELIK: Bozuk, yanlis yonlu, dugum/etiket hatali, ust uste binen veya islevsiz TikZ/PGFPlots diyagramlarini ve graflarini duzgun ve fiziksel olarak dogru ciz; ardindan eksik icerik ve formulleri tamamla. Duzeltmeler bitince raporun sonuna <!-- DUZELTME_UYGULANDI --> ekle. PDF derlemesini bir sonraki adim yapacak."
         $fixApplied = Invoke-AuditBrainAgy $fixPrompt "Gece Cerrahi Duzeltme ($dateTag)" $reportPath
     }
+
+    if (Test-PauseRequested) { return }
 
     $compileStepText = if ($needsRevision -and $fixApplied) {
         "1. ONCE $reportPath icinde duzeltilen tum .tex dosyalarini '$SkillLatexPath' kurallarina gore pdflatex ile 2 kez derleyip guncel .pdf uret, gecici dosyalari (.aux, .log, .out, .toc) sil ve raporun sonuna <!-- REVIZYON_TAMAMLANDI --> ekle."
@@ -1478,8 +1941,29 @@ function Save-PriorityQueue([array]$Items) {
     if ($Items.Count -eq 0) {
         Set-Content -Path $QueueFile -Value "[]" -Encoding UTF8
     } else {
-        $Items | ConvertTo-Json -Depth 3 | Set-Content -Path $QueueFile -Encoding UTF8
+        $json = ConvertTo-Json -InputObject @($Items) -Depth 3
+        Set-Content -Path $QueueFile -Value $json -Encoding UTF8
     }
+}
+
+function Get-QueueSettings {
+    $res = [PSCustomObject]@{
+        Pinned         = @()
+        Deferred       = @()
+        Removed        = @()
+        UrgentTelegram = @()
+    }
+    if (-not (Test-Path -LiteralPath $QueueSettingsFile)) { return $res }
+    try {
+        $raw = Get-Content -LiteralPath $QueueSettingsFile -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $res }
+        $parsed = $raw | ConvertFrom-Json
+        if ($parsed.pinned)          { $res.Pinned         = @($parsed.pinned | ForEach-Object { [string]$_ }) }
+        if ($parsed.deferred)        { $res.Deferred       = @($parsed.deferred | ForEach-Object { [string]$_ }) }
+        if ($parsed.removed)         { $res.Removed        = @($parsed.removed | ForEach-Object { [string]$_ }) }
+        if ($parsed.urgent_telegram) { $res.UrgentTelegram = @($parsed.urgent_telegram | ForEach-Object { [string]$_ }) }
+    } catch { }
+    return $res
 }
 
 function Update-PriorityQueue([int]$Minutes) {
@@ -1491,6 +1975,16 @@ function Update-PriorityQueue([int]$Minutes) {
             $prevNewMap["$($e.Course)|$($e.FileName)"] = $true
         }
     }
+
+    $qSettings = Get-QueueSettings
+    $preservedStatuses = [ordered]@{}
+    foreach ($k in $script:FileStatusMap.Keys) {
+        $st = $script:FileStatusMap[$k].status
+        if ($st -in @("SyncPending", "Skipped")) {
+            $preservedStatuses[$k] = $script:FileStatusMap[$k]
+        }
+    }
+    $script:FileStatusMap = $preservedStatuses
 
     $queueList = @()
     foreach ($c in $Courses) {
@@ -1510,48 +2004,80 @@ function Update-PriorityQueue([int]$Minutes) {
         foreach ($f in $candidates) {
             if (Is-RawFileProcessed $c $f) { continue }
             $key = "$c|$($f.Name)"
-            $isFresh = ($f.CreationTime -ge $cutoff) -or ($f.LastWriteTime -ge $cutoff) -or $prevNewMap.ContainsKey($key)
-            $isOdev  = ($f.BaseName -match $HomeworkPattern) -or ($f.BaseName -match $ProjectSkipPattern)
+            if ($qSettings.Removed -contains $key) {
+                Set-FileStatusEntry $c $f "Skipped" "Removed via kuyruk-ayarlar.json"
+                continue
+            }
+            if (-not (Assert-SyncStableOrRecord $c $f)) {
+                continue
+            }
+
+            $isPinned   = ($qSettings.Pinned -contains $key)
+            $isDeferred = ($qSettings.Deferred -contains $key)
+            $isUrgentTg = ($qSettings.UrgentTelegram -contains $key)
+            $isUrgent   = $isPinned -or $isUrgentTg
+            $isFresh    = ($f.CreationTime -ge $cutoff) -or ($f.LastWriteTime -ge $cutoff) -or $prevNewMap.ContainsKey($key)
+            $isOdev     = ($f.BaseName -match $HomeworkPattern) -or ($f.BaseName -match $ProjectSkipPattern)
             $tier = if ($isFresh -and (-not $isOdev)) { "1_Yeni_Konu" }
                     elseif ($isFresh -and $isOdev)    { "2_Yeni_Odev" }
                     elseif (-not $isOdev)             { "3_Eski_Konu" }
                     else                              { "4_Eski_Odev" }
-            $queueList += [PSCustomObject]@{
-                Tier      = $tier
-                Course    = $c
-                IsNew     = [bool]$isFresh
-                Category  = if ($isOdev) { "Odev/Proje" } else { "Konu" }
-                FileName  = $f.Name
-                LastWrite = $f.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
+            $lane = if ($isUrgent -or ($isFresh -and (-not $isOdev)) -or ($f.BaseName -match "(?i)(formula|sheet|ozet|summary|cheatsheet)")) {
+                "FastLane"
+            } else {
+                "HeavyLane"
             }
+
+            $queueList += [PSCustomObject]@{
+                Tier       = $tier
+                Lane       = $lane
+                Course     = $c
+                IsNew      = [bool]$isFresh
+                IsUrgent   = [bool]$isUrgent
+                IsPinned   = [bool]$isPinned
+                IsDeferred = [bool]$isDeferred
+                Category   = if ($isOdev) { "Odev/Proje" } else { "Konu" }
+                FileName   = $f.Name
+                LastWrite  = $f.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
+            }
+            Set-FileStatusEntry $c $f "Queued" "$lane / $tier"
         }
     }
 
-    $sorted = @($queueList | Sort-Object Tier, Course, FileName)
+    $sorted = @($queueList | Sort-Object `
+        @{ Expression = { if ($_.IsDeferred) { 3 } elseif ($_.IsUrgent) { 0 } elseif ($_.Lane -eq "FastLane") { 1 } else { 2 } } },
+        Tier, Course, FileName)
     Save-PriorityQueue $sorted
+    Save-FileStatuses
     return ,$sorted
 }
 
 function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
     $cutoff = (Get-Date).AddMinutes(-$Minutes)
     $queueItems = @(Update-PriorityQueue $Minutes)
+    $qSettings = Get-QueueSettings
     $totalTopicsProcessed = 0
 
     $queues = @{}
     foreach ($c in $Courses) {
         $q = @()
-        $newQueueNames = @($queueItems | Where-Object { $_.Course -eq $c -and $_.IsNew -eq $true } | ForEach-Object { $_.FileName })
+        $priorityNames = @($queueItems | Where-Object { $_.Course -eq $c -and ($_.IsNew -eq $true -or $_.IsUrgent -eq $true) } | ForEach-Object { $_.FileName })
         $newFiles = @(Get-RawFiles $c | Where-Object {
-            (($_.CreationTime -ge $cutoff) -or ($_.LastWriteTime -ge $cutoff) -or ($newQueueNames -contains $_.Name)) -and
+            ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+            (($_.CreationTime -ge $cutoff) -or ($_.LastWriteTime -ge $cutoff) -or ($priorityNames -contains $_.Name)) -and
             (-not (Is-RawFileProcessed $c $_))
-        } | Sort-Object LastWriteTime -Descending)
+        } | Sort-Object `
+            @{ Expression = { if ($qSettings.Deferred -contains "$c|$($_.Name)") { 2 } elseif (($qSettings.Pinned -contains "$c|$($_.Name)") -or ($qSettings.UrgentTelegram -contains "$c|$($_.Name)")) { 0 } else { 1 } } },
+            @{ Expression = { $_.LastWriteTime }; Descending = $true })
 
         if (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue) {
-            try {
-                $profDone = [int](Invoke-ProfileFastSteps -Config $Cfg -Course $c -NewFiles $newFiles -Limit ([Math]::Max(1, $MaxItems - $totalTopicsProcessed)))
-                $totalTopicsProcessed += $profDone
-            } catch {
-                Write-Log "[HOOK_UYARI] Invoke-ProfileFastSteps ($c) hatasi: $($_.Exception.Message)"
+            if (-not (Test-PauseRequested)) {
+                try {
+                    $profDone = [int](Invoke-ProfileFastSteps -Config $Cfg -Course $c -NewFiles $newFiles -Limit ([Math]::Max(1, $MaxItems - $totalTopicsProcessed)))
+                    $totalTopicsProcessed += $profDone
+                } catch {
+                    Write-Log "[HOOK_UYARI] Invoke-ProfileFastSteps ($c) hatasi: $($_.Exception.Message)"
+                }
             }
         }
 
@@ -1567,8 +2093,10 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
     foreach ($c in $Courses) { $indices[$c] = 0 }
 
     while ($totalTopicsProcessed -lt $MaxItems) {
+        if (Test-PauseRequested) { break }
         $progressed = $false
         foreach ($c in $Courses) {
+            if (Test-PauseRequested) { break }
             if ($totalTopicsProcessed -ge $MaxItems) { break }
             $idx = $indices[$c]
             $q = $queues[$c]
@@ -1576,6 +2104,8 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
                 $item = $q[$idx]
                 $indices[$c] = $idx + 1
                 $t = $item.File
+                Set-FileStatusEntry $c $t "Processing" "Topic processing"
+                Save-FileStatuses
                 $base = $t.BaseName
                 $mdOut  = Join-Path $RootDir "$c\01_Konu_Anlatimlari\$base.md"
                 $texOut = Join-Path $RootDir "$c\03_LaTeX_Kaynaklari\$base.tex"
@@ -1600,15 +2130,22 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
     if ($totalTopicsProcessed -gt 0) {
         return $totalTopicsProcessed
     }
+    if (Test-PauseRequested) {
+        return 0
+    }
 
     foreach ($c in $Courses) {
-        $newQueueNames = @($queueItems | Where-Object { $_.Course -eq $c -and $_.IsNew -eq $true } | ForEach-Object { $_.FileName })
+        if (Test-PauseRequested) { break }
+        $priorityNames = @($queueItems | Where-Object { $_.Course -eq $c -and ($_.IsNew -eq $true -or $_.IsUrgent -eq $true) } | ForEach-Object { $_.FileName })
         $newHw = Get-RawFiles $c | Where-Object {
-            (($_.CreationTime -ge $cutoff) -or ($_.LastWriteTime -ge $cutoff) -or ($newQueueNames -contains $_.Name)) -and
+            ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+            (($_.CreationTime -ge $cutoff) -or ($_.LastWriteTime -ge $cutoff) -or ($priorityNames -contains $_.Name)) -and
             (-not (Has-CompletedPdf $c $_.BaseName)) -and
             ($_.BaseName -match $HomeworkPattern) -and
             ($_.BaseName -notmatch $ProjectSkipPattern)
-        } | Sort-Object LastWriteTime -Descending
+        } | Sort-Object `
+            @{ Expression = { if ($qSettings.Deferred -contains "$c|$($_.Name)") { 2 } elseif (($qSettings.Pinned -contains "$c|$($_.Name)") -or ($qSettings.UrgentTelegram -contains "$c|$($_.Name)")) { 0 } else { 1 } } },
+            @{ Expression = { $_.LastWriteTime }; Descending = $true }
 
         if ($newHw.Count -gt 0) {
             $target = $newHw | Select-Object -First 1
@@ -1628,6 +2165,69 @@ if ($HookPath) {
 }
 
 try {
+    if ($Mode -eq "QuotaProbe") {
+        $probeResult = Invoke-QuotaProbe
+        $probeJson = $probeResult | ConvertTo-Json -Compress -Depth 4
+        Write-Output $probeJson
+        exit 0
+    }
+
+    if ($Mode -eq "NightPipeline") {
+        if (-not (Ensure-TurnLock)) { exit 0 }
+        Sync-RawMaterialFolders
+        [void](Update-PriorityQueue $WindowMinutes)
+        Write-Log "[NIGHT_PIPELINE_BASLADI] Tekil sirali gece hatti baslatiliyor."
+
+        $maxNight = 10
+        $doneTriage = 0
+        if (-not (Test-PauseRequested)) {
+            $doneTriage = Invoke-ScatteredAndMediaTriage 5
+        }
+        $doneNew = 0
+        if (-not (Test-PauseRequested)) {
+            $doneNew = Process-NewFilesWithRules $WindowMinutes 10
+        }
+        $rem = [Math]::Max(0, $maxNight - $doneTriage - $doneNew)
+        if (($rem -gt 0) -and (-not (Test-PauseRequested))) {
+            $prefCourse = if ($Courses.Count -gt 0) { $Courses[0] } else { "" }
+            $doneOldTopics = Run-OldTopicBatch $prefCourse $rem
+            $rem = [Math]::Max(0, $rem - $doneOldTopics)
+            if (($doneOldTopics -eq 0) -and ($rem -gt 0) -and (-not (Test-PauseRequested))) {
+                $backlogDone = $false
+                if (Get-Command Invoke-ProfileHeavySteps -ErrorAction SilentlyContinue) {
+                    if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { $backlogDone = $true }
+                }
+                if ((-not $backlogDone) -and (-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
+                    if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { $backlogDone = $true }
+                }
+                if ((-not $backlogDone) -and (-not (Test-PauseRequested))) {
+                    $qSettings = Get-QueueSettings
+                    foreach ($c in $Courses) {
+                        if (Test-PauseRequested) { break }
+                        $hwPending = @(Get-RawFiles $c | Where-Object {
+                            ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+                            ($_.BaseName -match $HomeworkPattern) -and
+                            ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                            (-not (Has-CompletedPdf $c $_.BaseName))
+                        })
+                        if ($hwPending.Count -gt 0) {
+                            [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (-not (Test-PauseRequested)) {
+            Run-DailyAudit
+        } else {
+            Write-Log "[NIGHT_PIPELINE_DURAKLATILDI] Guvenli duraklatma aktif; Run-DailyAudit atlaniyor."
+        }
+        Write-Log "[NIGHT_PIPELINE_TAMAMLANDI] Gece hatti tamamlandi."
+        exit 0
+    }
+
     if (-not (Test-Path -LiteralPath $LockFile)) {
         Sync-RawMaterialFolders
     }
@@ -1635,36 +2235,47 @@ try {
 
     if ($Mode -eq "Organize") {
         Sync-RawMaterialFolders
-        [void](Invoke-ScatteredAndMediaTriage 10)
+        if (-not (Test-PauseRequested)) {
+            [void](Invoke-ScatteredAndMediaTriage 10)
+        }
         exit 0
     }
 
     if ($Mode -eq "DailyAudit") {
-        [void](Invoke-ScatteredAndMediaTriage 5)
-        Run-DailyAudit
+        if (-not (Test-PauseRequested)) {
+            [void](Invoke-ScatteredAndMediaTriage 5)
+            Run-DailyAudit
+        }
         exit 0
     }
 
     if ($Mode -eq "NewFileWatch") {
+        if (Test-PauseRequested) { exit 0 }
         $maxWatch = 10
         $doneTriage = Invoke-ScatteredAndMediaTriage 3
+        if (Test-PauseRequested) { exit 0 }
         $doneNew = Process-NewFilesWithRules $WindowMinutes ([Math]::Max(1, $maxWatch - $doneTriage))
         $rem = $maxWatch - $doneTriage - $doneNew
-        if ($rem -gt 0) {
+        if (($rem -gt 0) -and (-not (Test-PauseRequested))) {
             $prefCourse = if ($Courses.Count -gt 0) { $Courses[0] } else { "" }
             $doneOldTopics = Run-OldTopicBatch $prefCourse $rem
             $rem = $rem - $doneOldTopics
-            if (($doneOldTopics -eq 0) -and ($rem -gt 0)) {
+            if (($doneOldTopics -eq 0) -and ($rem -gt 0) -and (-not (Test-PauseRequested))) {
                 if (Get-Command Invoke-ProfileHeavySteps -ErrorAction SilentlyContinue) {
                     if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
                 }
-                if (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue) {
+                if ((-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
                     if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
                 }
+                $qSettings = Get-QueueSettings
                 foreach ($c in $Courses) {
-                    $hwPending = Get-RawFiles $c | Where-Object {
-                        ($_.BaseName -match $HomeworkPattern) -and ($_.BaseName -notmatch $ProjectSkipPattern) -and (-not (Has-CompletedPdf $c $_.BaseName))
-                    }
+                    if (Test-PauseRequested) { break }
+                    $hwPending = @(Get-RawFiles $c | Where-Object {
+                        ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+                        ($_.BaseName -match $HomeworkPattern) -and
+                        ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                        (-not (Has-CompletedPdf $c $_.BaseName))
+                    })
                     if ($hwPending.Count -gt 0) {
                         [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
                         exit 0
@@ -1675,27 +2286,33 @@ try {
         exit 0
     }
 
-    if ((Process-NewFilesWithRules 60 10) -gt 0) {
+    if ((-not (Test-PauseRequested)) -and ((Process-NewFilesWithRules 60 10) -gt 0)) {
         exit 0
     }
 
     if ($Mode -eq "CourseLoop") {
-        if (-not $Course) { exit 0 }
+        if ((-not $Course) -or (Test-PauseRequested)) { exit 0 }
         [void](Run-OldTopicBatch $Course 2)
         exit 0
     }
 
     if ($Mode -eq "HomeworkLoop") {
+        if (Test-PauseRequested) { exit 0 }
         if (Get-Command Invoke-ProfileHeavySteps -ErrorAction SilentlyContinue) {
             if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
         }
-        if (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue) {
+        if ((-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
             if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
         }
+        $qSettings = Get-QueueSettings
         foreach ($c in $Courses) {
-            $hwPending = Get-RawFiles $c | Where-Object {
-                ($_.BaseName -match $HomeworkPattern) -and ($_.BaseName -notmatch $ProjectSkipPattern) -and (-not (Has-CompletedPdf $c $_.BaseName))
-            }
+            if (Test-PauseRequested) { break }
+            $hwPending = @(Get-RawFiles $c | Where-Object {
+                ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+                ($_.BaseName -match $HomeworkPattern) -and
+                ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                (-not (Has-CompletedPdf $c $_.BaseName))
+            })
             if ($hwPending.Count -gt 0) {
                 [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
                 exit 0
