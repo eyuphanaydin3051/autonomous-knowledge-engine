@@ -17,6 +17,7 @@ param(
 
 $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "config-loader.ps1")
+. (Join-Path $PSScriptRoot "security-isolation.ps1")
 
 $Cfg = Get-AkeConfig -ConfigPath $ConfigPath
 $Ws  = $Cfg.Workspace
@@ -73,6 +74,7 @@ $script:SyncPendingLogged     = @{}
 $script:SyncPendingThisRun    = @{}
 $script:VerifiedStableThisRun = @{}
 $script:PauseLogged           = $false
+$script:ActiveStagingDir      = ""
 
 $Courses = @()
 if ($Ws.courses) { $Courses = @($Ws.courses | ForEach-Object { [string]$_ }) }
@@ -452,7 +454,7 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $AgyExe
         $psi.Arguments = $argStr
-        $psi.WorkingDirectory = $RootDir
+        $psi.WorkingDirectory = if ($script:ActiveStagingDir -and (Test-Path -LiteralPath $script:ActiveStagingDir)) { $script:ActiveStagingDir } else { $RootDir }
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardOutput = $true
@@ -601,7 +603,7 @@ function Invoke-QuotaProbe {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $AgyExe
         $psi.Arguments = $argStr
-        $psi.WorkingDirectory = $RootDir
+        $psi.WorkingDirectory = if ($script:ActiveStagingDir -and (Test-Path -LiteralPath $script:ActiveStagingDir)) { $script:ActiveStagingDir } else { $RootDir }
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardOutput = $true
@@ -1324,6 +1326,13 @@ function Expand-PendingArchives {
         if (-not (Test-Path -LiteralPath $arch.FullName)) { continue }
         if (-not (Assert-SyncStableOrRecord $c $arch)) { continue }
 
+        $safety = Test-ArchiveSafety $arch $Cfg
+        if (-not $safety.safe) {
+            Move-ArchiveToQuarantine $Cfg $arch $c $safety
+            Write-Log "[KARANTINA_ARSIV_REDDEDILDI] $c / $($arch.Name): $($safety.reason)"
+            continue
+        }
+
         $hamPath    = Join-Path $RootDir "$c\00_Ham_Materyaller"
         $pendingDir = Join-Path $hamPath "Islenmeyi_Bekleyenler"
         $doneDir    = Join-Path $hamPath "Islenenler"
@@ -1344,6 +1353,12 @@ function Expand-PendingArchives {
                 $ext1 = $f1.Extension.ToLower()
                 if ($archiveExts -contains $ext1) {
                     if ($MaxArchiveDepth -ge 2) {
+                        $innerSafety = Test-ArchiveSafety $f1 $Cfg
+                        if (-not $innerSafety.safe) {
+                            Move-ArchiveToQuarantine $Cfg $f1 $c $innerSafety
+                            Write-Log "[KARANTINA_ARSIV_REDDEDILDI] $c / $($f1.Name): $($innerSafety.reason)"
+                            continue
+                        }
                         $tempDir2 = Join-Path $env:TEMP ("ake_arch2_" + [guid]::NewGuid().ToString("N"))
                         try {
                             New-Item -ItemType Directory -Path $tempDir2 -Force | Out-Null
@@ -1589,8 +1604,25 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
         if (Test-PauseRequested) { return $false }
         $hwHint = Get-SidecarPromptHint $TargetFile $CourseName "Homework"
         $matlabCmdHint = if ($MatlabExe) { "$MatlabExe -batch" } else { "matlab -batch" }
-        $p1 = "$Label tespit edildi: $($TargetFile.FullName). '$SkillSolverPath' kurallarini uygula. Sadece $CourseName\01_Konu_Anlatimlari, $CourseName\02_Odev_Cozumleri (onceki odevlere atif varsa) ve 00_Ham_Materyaller kaynaklarina dayanarak sorulari soru soru ve alt sistemleri sistem sistem (parca parca bolmeden, butunluklu sekilde) coz ve sonucu $mdPath dosyasina yazip sonuna <!-- TAMAMLANDI --> ekle. AI oldugu belli olan meta-uyari kutulari, 'Kaynaklar' listesi, 'ExitCode' gibi ifadeler ve yapay sablon basliklari KULLANMA; gercek ogrenci diliyle yaz. EGER odevde MATLAB kodu/simulasyon/grafik isteniyorsa Python/matplotlib ile taklit ETME; .m dosyalarini otomasyon/gizli pencere/export satirlari ve AI yorumlari olmadan sade ogrenci kodu olarak $odevDir\matlab\ altina yaz, disaridan yerel MATLAB ($matlabCmdHint) ile sararak calistirip 300 dpi PNG figurleri $odevDir\grafikler\ altina uret, gercek sayisal ciktilari, figur yollarini ve tam MATLAB kodunu $mdPath icine eksiksiz ekle. BU ASAMADA KESINLIKLE .tex olusturma ve pdflatex calistirma." + $hwHint
-        [void](Invoke-HomeworkBrainAgy $p1 "$CourseName / $($TargetFile.Name) (Asama 1 Cozum)")
+        $hwJob = New-StagingJob -Config $Cfg -Course $CourseName -JobType "Homework" -TargetName $TargetFile.Name -Outputs @(
+            [PSCustomObject]@{ staged_path = (Join-Path ".agent\staging" "temp"); final_path = $mdPath }
+        )
+        $stagedMdPath = Join-Path $hwJob.staging_dir "$base.md"
+        $hwJob.outputs[0].staged_path = $stagedMdPath
+        $hwJob | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $hwJob.manifest_path -Encoding UTF8
+        $p1 = "$Label tespit edildi: $($TargetFile.FullName). '$SkillSolverPath' kurallarini uygula. Sadece $CourseName\01_Konu_Anlatimlari, $CourseName\02_Odev_Cozumleri (onceki odevlere atif varsa) ve 00_Ham_Materyaller kaynaklarina dayanarak sorulari soru soru ve alt sistemleri sistem sistem (parca parca bolmeden, butunluklu sekilde) coz ve sonucu gecici staging dosyasi olan $stagedMdPath yoluna yazip sonuna <!-- TAMAMLANDI --> ekle. AI oldugu belli olan meta-uyari kutulari, 'Kaynaklar' listesi, 'ExitCode' gibi ifadeler ve yapay sablon basliklari KULLANMA; gercek ogrenci diliyle yaz. EGER odevde MATLAB kodu/simulasyon/grafik isteniyorsa Python/matplotlib ile taklit ETME; .m dosyalarini otomasyon/gizli pencere/export satirlari ve AI yorumlari olmadan sade ogrenci kodu olarak $odevDir\matlab\ altina yaz, disaridan yerel MATLAB ($matlabCmdHint) ile sararak calistirip 300 dpi PNG figurleri $odevDir\grafikler\ altina uret, gercek sayisal ciktilari, figur yollarini ve tam MATLAB kodunu $stagedMdPath icine eksiksiz ekle. BU ASAMADA KESINLIKLE .tex olusturma ve pdflatex calistirma." + $hwHint
+        $script:ActiveStagingDir = $hwJob.staging_dir
+        try {
+            [void](Invoke-HomeworkBrainAgy $p1 "$CourseName / $($TargetFile.Name) (Asama 1 Cozum)")
+        } finally {
+            $script:ActiveStagingDir = ""
+        }
+        $compRes = Complete-StagingJob -Config $Cfg -JobId $hwJob.job_id
+        if (-not $compRes.ok) {
+            Write-Log "[STAGING_DOGRULAMA_HATASI] $CourseName / $($TargetFile.Name): $($compRes.error)"
+        } elseif ($compRes.status -eq "ready_for_approval") {
+            Write-Log "[STAGING_ONAY_BEKLIYOR] $CourseName / $($TargetFile.Name) ($($hwJob.job_id))"
+        }
         $mdDone = (Test-Path -LiteralPath $mdPath) -and ((Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8) -match "<!--\s*TAMAMLANDI\s*-->")
     }
 
@@ -2113,14 +2145,35 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
                     " NOT: Ogrenci ders notu olabilir; olasi formul/yazim hatalarini ayni dersin kaynaklariyla kontrol edip duzeltmeleri kutuyla belirt."
                 } else { "" }
                 $topicHint = Get-SidecarPromptHint $t $c "Topic"
-                $prompt = "Kaynak dosya: $($t.FullName). Klasor taramasi veya baska dosya kesfi YAPMA. '$SkillSummaryPath' kurallarina gore kaynaga sadik kalarak konu anlatimi/ozetini Turkce (teknik terimler Ingilizce) olarak $mdOut dosyasina yazip sonuna <!-- TAMAMLANDI --> ekle; ardindan '$SkillLatexPath' standartlarinda (\usepackage{lmodern}, \renewcommand{\familydefault}{\sfdefault}, \sffamily, \pagestyle{empty}) tam derlenebilir LaTeX belgesini $texOut dosyasina yaz. pdflatex calistirma ve kaynak dosyayi tasima (sistem bunlari 0 tokenla yapacak).$noteHint$topicHint"
+                $topicJob = New-StagingJob -Config $Cfg -Course $c -JobType "Topic" -TargetName $t.Name -Outputs @(
+                    [PSCustomObject]@{ staged_path = ""; final_path = $mdOut },
+                    [PSCustomObject]@{ staged_path = ""; final_path = $texOut }
+                )
+                $stagedTopicMd  = Join-Path $topicJob.staging_dir "$base.md"
+                $stagedTopicTex = Join-Path $topicJob.staging_dir "$base.tex"
+                $topicJob.outputs[0].staged_path = $stagedTopicMd
+                $topicJob.outputs[1].staged_path = $stagedTopicTex
+                $topicJob | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $topicJob.manifest_path -Encoding UTF8
+                $prompt = "Kaynak dosya: $($t.FullName). Klasor taramasi veya baska dosya kesfi YAPMA. '$SkillSummaryPath' kurallarina gore kaynaga sadik kalarak konu anlatimi/ozetini Turkce (teknik terimler Ingilizce) olarak gecici staging dosyasi $stagedTopicMd yoluna yazip sonuna <!-- TAMAMLANDI --> ekle; ardindan '$SkillLatexPath' standartlarinda (\usepackage{lmodern}, \renewcommand{\familydefault}{\sfdefault}, \sffamily, \pagestyle{empty}) tam derlenebilir LaTeX belgesini $stagedTopicTex yoluna yaz. pdflatex calistirma ve kaynak dosyayi tasima (sistem bunlari 0 tokenla yapacak).$noteHint$topicHint"
                 $useLow = ($base -match "(?i)(formula|sheet|ozet|summary|soln|guide|recap|table)")
-                $okRun = if ($useLow) { Invoke-HydrogenLowAgy $prompt "$c / $($t.Name)" 20 } else { Invoke-HydrogenStandardAgy $prompt "$c / $($t.Name)" 20 }
+                $script:ActiveStagingDir = $topicJob.staging_dir
+                try {
+                    $okRun = if ($useLow) { Invoke-HydrogenLowAgy $prompt "$c / $($t.Name)" 20 } else { Invoke-HydrogenStandardAgy $prompt "$c / $($t.Name)" 20 }
+                } finally {
+                    $script:ActiveStagingDir = ""
+                }
                 if ($okRun) {
-                    [void](Compile-LatexZeroToken $texOut "$c / $($t.Name)")
-                    Move-RawFileToProcessed $c $t
-                    $totalTopicsProcessed++
-                    $progressed = $true
+                    $compTopic = Complete-StagingJob -Config $Cfg -JobId $topicJob.job_id
+                    if ($compTopic.ok -and $compTopic.moved) {
+                        [void](Compile-LatexZeroToken $texOut "$c / $($t.Name)")
+                        Move-RawFileToProcessed $c $t
+                        $totalTopicsProcessed++
+                        $progressed = $true
+                    } elseif ($compTopic.ok -and ($compTopic.status -eq "ready_for_approval")) {
+                        Write-Log "[STAGING_ONAY_BEKLIYOR] $c / $($t.Name) ($($topicJob.job_id))"
+                    } else {
+                        Write-Log "[STAGING_DOGRULAMA_HATASI] $c / $($t.Name): $($compTopic.error)"
+                    }
                 }
             }
         }
@@ -2165,6 +2218,9 @@ if ($HookPath) {
 }
 
 try {
+    if ($Mode -ne "QuotaProbe") {
+        [void](Ensure-WorkspaceGitRepo $Cfg)
+    }
     if ($Mode -eq "QuotaProbe") {
         $probeResult = Invoke-QuotaProbe
         $probeJson = $probeResult | ConvertTo-Json -Compress -Depth 4
@@ -2329,6 +2385,7 @@ finally {
             $mapScript = Join-Path $PSScriptRoot "map-generator.ps1"
             if (Test-Path -LiteralPath $mapScript) { & $mapScript -ConfigPath $Cfg.ConfigPath | Out-Null }
         } catch { }
+        try { [void](Save-WorkspaceGitSnapshot $Cfg "Session" $Mode) } catch { }
         Release-Lock
     }
 }

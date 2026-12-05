@@ -63,3 +63,9 @@ notifications:
   provider: "telegram"
   quiet_hours_start: "01:00"
   quiet_hours_end: "08:00"
+
+security:
+  require_approval_for_deliverables: false
+  max_archive_uncompressed_mb: 500
+  max_archive_files: 200
+  enable_workspace_git: true

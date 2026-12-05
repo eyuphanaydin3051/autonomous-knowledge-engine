@@ -287,6 +287,10 @@
     </header>
 
     <div id="desktopWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #d4a72c; background:#fff8c5; color:#6e4700; font-size:13px; font-weight:500;"></div>
+    <div id="quarantineWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #ff8182; background:#ffebe9; color:#cf222e; font-size:13px; font-weight:500; justify-content:space-between; align-items:center; gap:12px;">
+      <span id="quarantineWarnText"></span>
+      <button class="btn-sm danger" onclick="switchSecTab('quarantine')">🛡️ Karantinayı İncele</button>
+    </div>
 
     <div class="controls">
       <button class="primary" onclick="runAction('run_newfile')">▶ Şimdi Çalıştır (NewFileWatch)</button>
@@ -356,6 +360,27 @@
           <button style="padding:3px 8px; font-size:12px;" onclick="runAction('refresh_tasks')">Görevleri Sorgula</button>
         </div>
         <div class="panel-body" id="tasksContainer"></div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-sectab="staging" onclick="switchSecTab('staging', this)">📦 Staging &amp; Onaylı Aktarım <span id="stagingBadge" class="badge badge-muted" style="margin-left:4px;">0</span></button>
+          <button class="tab-btn" data-sectab="git" onclick="switchSecTab('git', this)">🕰️ Sürüm Geçmişi (Git Rollback)</button>
+          <button class="tab-btn" data-sectab="quarantine" onclick="switchSecTab('quarantine', this)">🛡️ Karantina (_Karantina) <span id="quarantineBadge" class="badge badge-muted" style="margin-left:4px;">0</span></button>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer; display:flex; align-items:center; gap:5px;">
+            <input type="checkbox" id="requireApprovalCb" onchange="toggleStagingApprovalMode(this.checked)" /> Onaylı Aktarım Modu
+          </label>
+          <button class="btn-sm" onclick="refreshPhase3Panels()">↻ Yenile</button>
+        </div>
+      </div>
+      <div class="panel-body" id="secPanelBody">
+        <div id="secTabStaging"></div>
+        <div id="secTabGit" style="display:none;"></div>
+        <div id="secTabQuarantine" style="display:none;"></div>
       </div>
     </div>
 
@@ -757,6 +782,7 @@
 
       renderSessions();
       renderLogs();
+      updatePhase3Indicators(data);
     }
 
     let currentModalConv = null;
@@ -1111,6 +1137,173 @@
       const course = btnEl.dataset.course || '';
       const fileName = btnEl.dataset.filename || '';
       await postJson('/api/queue/reorder', { action, course, fileName }, btnEl, '⏳');
+    }
+
+    let currentSecTab = 'staging';
+    let lastSecRefreshAt = 0;
+
+    function switchSecTab(tab, btn = null) {
+      currentSecTab = tab;
+      document.querySelectorAll('[data-sectab]').forEach(b => b.classList.toggle('active', b.dataset.sectab === tab));
+      document.getElementById('secTabStaging').style.display = tab === 'staging' ? 'block' : 'none';
+      document.getElementById('secTabGit').style.display = tab === 'git' ? 'block' : 'none';
+      document.getElementById('secTabQuarantine').style.display = tab === 'quarantine' ? 'block' : 'none';
+      refreshPhase3Panels();
+    }
+
+    function updatePhase3Indicators(data) {
+      const qCount = Number(data.quarantineCount || 0);
+      const sCount = Number(data.stagingPendingCount || 0);
+      const qBadge = document.getElementById('quarantineBadge');
+      const sBadge = document.getElementById('stagingBadge');
+      if (qBadge) {
+        qBadge.textContent = qCount;
+        qBadge.className = qCount > 0 ? 'badge badge-red' : 'badge badge-muted';
+      }
+      if (sBadge) {
+        sBadge.textContent = sCount;
+        sBadge.className = sCount > 0 ? 'badge badge-blue' : 'badge badge-muted';
+      }
+      const apCb = document.getElementById('requireApprovalCb');
+      if (apCb && typeof data.stagingRequireApproval === 'boolean') {
+        apCb.checked = data.stagingRequireApproval;
+      }
+      const qBanner = document.getElementById('quarantineWarnBanner');
+      if (qBanner) {
+        if (qCount > 0) {
+          document.getElementById('quarantineWarnText').textContent = `⚠️ Güvenlik Karantinasında ${qCount} şüpheli arşiv dosyası bekliyor (Zip Slip / boyut sınırı ihlali).`;
+          qBanner.style.display = 'flex';
+        } else {
+          qBanner.style.display = 'none';
+        }
+      }
+      if (Date.now() - lastSecRefreshAt > 9000) {
+        refreshPhase3Panels();
+      }
+    }
+
+    async function refreshPhase3Panels() {
+      lastSecRefreshAt = Date.now();
+      try {
+        if (currentSecTab === 'staging') {
+          const res = await fetch('/api/staging');
+          const d = await res.json();
+          renderStagingTab(d);
+        } else if (currentSecTab === 'git') {
+          const res = await fetch('/api/git/log?limit=20');
+          const d = await res.json();
+          renderGitTab(d);
+        } else if (currentSecTab === 'quarantine') {
+          const res = await fetch('/api/quarantine');
+          const d = await res.json();
+          renderQuarantineTab(d);
+        }
+      } catch (e) {
+        logPanelEvent('HATA', 'Faz 3 panel yükleme hatası: ' + e);
+      }
+    }
+
+    function renderStagingTab(d) {
+      const el = document.getElementById('secTabStaging');
+      if (!el) return;
+      const items = (d && d.items) || [];
+      if (!items.length) {
+        el.innerHTML = '<div class="empty">Staging alanında bekleyen veya geçmiş iş yok.</div>';
+        return;
+      }
+      let html = '<table><thead><tr><th>İş ID</th><th>Ders</th><th>Tür</th><th>Hedef</th><th>Durum</th><th>İşlemler</th></tr></thead><tbody>';
+      html += items.slice(0, 20).map(it => {
+        const st = it.status || 'pending';
+        const stCls = st === 'committed' ? 'badge-green' : (st === 'ready_for_approval' ? 'badge-blue' : (st === 'failed_validation' || st === 'rejected' ? 'badge-red' : 'badge-muted'));
+        const actBtns = st === 'ready_for_approval'
+          ? `<button class="btn-sm primary" onclick="stagingAction('approve','${esc(it.job_id)}',this)">✅ Onayla ve Taşı</button>
+             <button class="btn-sm danger" onclick="stagingAction('reject','${esc(it.job_id)}',this)">❌ Reddet</button>`
+          : (it.error ? `<span style="font-size:11px; color:var(--red);">${esc(it.error)}</span>` : '—');
+        return `<tr><td><code>${esc(it.job_id)}</code></td><td>${esc(it.course)}</td><td>${esc(it.job_type)}</td><td>${esc(it.target_name)}</td><td><span class="badge ${stCls}">${esc(st)}</span></td><td>${actBtns}</td></tr>`;
+      }).join('');
+      html += '</tbody></table>';
+      el.innerHTML = html;
+    }
+
+    async function toggleStagingApprovalMode(enabled) {
+      await postJson('/api/staging/commit', { action: 'set_mode', requireApproval: Boolean(enabled) });
+      refreshPhase3Panels();
+    }
+
+    async function stagingAction(action, jobId, btnEl) {
+      await postJson('/api/staging/commit', { action, jobId }, btnEl, '⏳');
+      refreshPhase3Panels();
+    }
+
+    function renderGitTab(d) {
+      const el = document.getElementById('secTabGit');
+      if (!el) return;
+      if (!d || !d.initialized) {
+        el.innerHTML = '<div class="empty">Çalışma alanında yerel Git sürüm deposu henüz başlatılmamış.</div>';
+        return;
+      }
+      const commits = d.commits || [];
+      if (!commits.length) {
+        el.innerHTML = '<div class="empty">Henüz commit kaydı yok.</div>';
+        return;
+      }
+      let html = '<table><thead><tr><th>Hash</th><th>Tarih</th><th>Oturum / Değişiklik</th><th>Özet</th><th>İşlemler</th></tr></thead><tbody>';
+      html += commits.map(c => `<tr>
+        <td><code>${esc(c.shortHash)}</code></td>
+        <td style="white-space:nowrap;">${esc((c.date || '').slice(0, 19))}</td>
+        <td><strong>${esc(c.subject)}</strong></td>
+        <td style="font-size:11px; color:var(--muted);">${esc(c.stat || '')}</td>
+        <td style="white-space:nowrap; display:flex; gap:4px;">
+          <button class="btn-sm" onclick="viewGitDiff('${esc(c.hash)}')">📄 Diff</button>
+          <button class="btn-sm warn" onclick="revertGitSession('${esc(c.hash)}', this)">↩ Bu Oturumu Geri Al</button>
+        </td>
+      </tr>`).join('');
+      html += '</tbody></table><pre id="gitDiffPreview" style="display:none; margin-top:10px; max-height:240px; overflow:auto; background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:10px; font-size:11.5px;"></pre>';
+      el.innerHTML = html;
+    }
+
+    async function viewGitDiff(hash) {
+      const pre = document.getElementById('gitDiffPreview');
+      if (!pre) return;
+      pre.style.display = 'block';
+      pre.textContent = 'Diff yükleniyor...';
+      const res = await fetch('/api/git/log?commit=' + encodeURIComponent(hash));
+      const d = await res.json();
+      pre.textContent = d.diff || '(Diff boş)';
+    }
+
+    async function revertGitSession(hash, btnEl) {
+      if (!confirm(`${hash.slice(0, 8)} oturumundaki metin değişiklikleri geri alınsın mı?`)) return;
+      await postJson('/api/git/revert', { hash }, btnEl, '⏳ Geri Alınıyor...');
+      refreshPhase3Panels();
+    }
+
+    function renderQuarantineTab(d) {
+      const el = document.getElementById('secTabQuarantine');
+      if (!el) return;
+      const items = (d && d.items) || [];
+      if (!items.length) {
+        el.innerHTML = '<div class="empty">Karantinada dosya yok.</div>';
+        return;
+      }
+      let html = '<table><thead><tr><th>Dosya</th><th>Ders</th><th>Neden</th><th>Girdiler (Açmadan)</th><th>Durum</th><th>İşlemler</th></tr></thead><tbody>';
+      html += items.map(it => {
+        const entriesPreview = (it.entries || []).slice(0, 5).map(e => esc(e.name || e)).join(', ') || '—';
+        const qPath = esc(it.quarantinePath || '');
+        const act = it.status === 'quarantined'
+          ? `<button class="btn-sm" onclick="quarantineAction('mark_safe',this)" data-qpath="${qPath}">🛡️ Güvenli İşaretle</button>
+             <button class="btn-sm danger" onclick="quarantineAction('delete',this)" data-qpath="${qPath}">🗑️ Sil</button>`
+          : '—';
+        return `<tr><td><strong>${esc(it.fileName)}</strong></td><td>${esc(it.course || '—')}</td><td style="color:var(--red); font-size:12px;">${esc(it.reason || '')}</td><td style="font-size:11px; color:var(--muted);">${entriesPreview}</td><td><span class="badge badge-muted">${esc(it.status)}</span></td><td style="white-space:nowrap;">${act}</td></tr>`;
+      }).join('');
+      html += '</tbody></table>';
+      el.innerHTML = html;
+    }
+
+    async function quarantineAction(action, btnEl) {
+      const qpath = btnEl?.dataset?.qpath || '';
+      await postJson('/api/quarantine', { action, path: qpath }, btnEl, '⏳');
+      refreshPhase3Panels();
     }
 
     fetchStatus(true);

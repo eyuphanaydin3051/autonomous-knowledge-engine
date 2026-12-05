@@ -21,6 +21,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_DIR = Path(__file__).resolve().parent
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+import phase3_api
+
 CORE_ROOT = APP_DIR.parent.parent
 ORCHESTRATOR_DIR = CORE_ROOT / "core" / "orchestrator"
 HTML_PATH = APP_DIR / "index.html"
@@ -661,6 +665,10 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         panel_lines = list(_PANEL_LOGS)
 
     ok_desk, desk_name = _is_interactive_desktop()
+    staging_info = phase3_api.list_staging(ROOT_DIR, SCRIPTS_DIR)
+    quarantine_info = phase3_api.list_quarantine(ROOT_DIR, SCRIPTS_DIR)
+    active_quarantine = [q for q in quarantine_info.get("items", []) if q.get("status") == "quarantined"]
+    ready_staging = [s for s in staging_info.get("items", []) if s.get("status") == "ready_for_approval"]
 
     return {
         "title": TITLE,
@@ -678,6 +686,9 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "fileStatuses": file_statuses,
         "queueOverrides": queue_overrides,
         "pendingFiles": _get_pending_files(),
+        "stagingPendingCount": len(ready_staging),
+        "stagingRequireApproval": bool(staging_info.get("requireApproval", False)),
+        "quarantineCount": len(active_quarantine),
         "sessions": recent_sessions,
         "logs": {
             "izleyici": _tail_lines(LOG_PATH, 80),
@@ -1651,6 +1662,17 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send_json(200, build_status_payload(force_tasks=force))
         elif req_path == "/api/queue":
             self._send_json(200, _build_queue_payload())
+        elif req_path == "/api/staging":
+            self._send_json(200, phase3_api.list_staging(ROOT_DIR, SCRIPTS_DIR))
+        elif req_path == "/api/git/log":
+            qs = parse_qs(parsed_url.query)
+            chash = (qs.get("commit") or [""])[0].strip() or None
+            limit_raw = (qs.get("limit") or ["20"])[0].strip()
+            limit = int(limit_raw) if limit_raw.isdigit() else 20
+            code, res = phase3_api.get_git_log(ROOT_DIR, limit=limit, commit_hash=chash)
+            self._send_json(code, res)
+        elif req_path == "/api/quarantine":
+            self._send_json(200, phase3_api.list_quarantine(ROOT_DIR, SCRIPTS_DIR))
         elif req_path == "/api/conversation":
             qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
@@ -1723,6 +1745,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/lock/pause",
             "/api/quota/probe",
             "/api/queue/reorder",
+            "/api/staging/commit",
+            "/api/git/revert",
+            "/api/quarantine",
         ):
             self.send_error(404, "Not Found")
             return
@@ -1730,6 +1755,25 @@ class PanelHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
         if body is None:
             self._send_json(400, {"ok": False, "message": "Geçersiz JSON"})
+            return
+
+        if req_path == "/api/staging/commit":
+            code, res = phase3_api.commit_or_update_staging(ROOT_DIR, SCRIPTS_DIR, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"staging/commit: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/git/revert":
+            chash = str(body.get("hash", body.get("commit", ""))).strip()
+            code, res = phase3_api.revert_git_commit(ROOT_DIR, chash)
+            panel_log("OK" if res.get("ok") else "HATA", f"git/revert: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/quarantine":
+            code, res = phase3_api.act_quarantine(ROOT_DIR, SCRIPTS_DIR, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"quarantine: {res.get('message', '')}")
+            self._send_json(code, res)
             return
 
         if req_path == "/api/lock/clear":
