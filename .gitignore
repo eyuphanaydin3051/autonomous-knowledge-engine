@@ -1,0 +1,44 @@
+# Environment & local configuration (never commit real secrets or local paths)
+.env
+.env.*
+!.env.example
+config.yaml
+workspace.json
+
+# Private user profiles
+profiles/local-custom/
+
+# Compiled documents & LaTeX build artifacts
+*.pdf
+*.log
+*.log.old
+*.aux
+*.out
+*.toc
+*.synctex.gz
+
+# Agent runtime caches & staging
+.agent/md-cache/
+.agent/staging/
+
+# Runtime state, queues, triage logs & metrics
+oturumlar.json
+triyaj-kayitlari.json
+oncelik-kuyrugu.json
+dosya-durumlari.json
+kuyruk-ayarlar.json
+tekrar-denetim-kuyrugu.json
+metrics.jsonl
+deadlines.json
+
+# Locks & quota pause markers
+.running.lock
+.pause.lock
+.gemini-quota-pause.json
+
+# Python & local databases
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.sqlite

@@ -1,0 +1,68 @@
+{
+  "workspace_name": "Academic_Workspace",
+  "summary_folder_name": "Daily_Summaries",
+  "courses": [
+    "CS_101",
+    "MATH_201",
+    "MECH_301"
+  ],
+  "triage_extra_targets": [
+    "GEN_100",
+    "General"
+  ],
+  "course_aliases": {
+    "CS_101": "(?i)(?:CS[\\s_\\-]?101|\\b101\\b)",
+    "MATH_201": "(?i)(?:MATH[\\s_\\-]?201|\\b201\\b)",
+    "MECH_301": "(?i)(?:MECH[\\s_\\-]?301|\\b301\\b)",
+    "GEN_100": "(?i)(?:GEN[\\s_\\-]?100|\\b100\\b)"
+  },
+  "descriptions": {
+    "Academic_Workspace": "Primary workspace root",
+    "CS_101": "Introduction to Computer Science & Programming",
+    "MATH_201": "Multivariable Calculus & Differential Equations",
+    "MECH_301": "Thermodynamics & Fluid Systems",
+    "GEN_100": "Academic Communication & Presentations",
+    "Daily_Summaries": "Daily automated audit and summary PDFs",
+    "00_Ham_Materyaller": "Raw course materials (PDF, Office, images, scripts)",
+    "01_Konu_Anlatimlari": "Processed Markdown lecture notes and summaries",
+    "02_Odev_Cozumleri": "Homework and project solutions",
+    "03_LaTeX_Kaynaklari": "LaTeX (.tex) sources and compiled PDFs",
+    "graphify-out": "Course knowledge graph (graph.html)",
+    "Sinav_Paketleri": "Compiled exam study packages",
+    ".agent": "Skills, automation scripts, logs, and md-cache"
+  },
+  "community_map": {
+    "Academic_Workspace": 0,
+    "CS_101": 1,
+    "MATH_201": 2,
+    "MECH_301": 3,
+    "GEN_100": 4,
+    "Daily_Summaries": 8,
+    ".agent": 7
+  },
+  "group_names": {
+    "0": "Root & General",
+    "1": "CS_101",
+    "2": "MATH_201",
+    "3": "MECH_301",
+    "4": "GEN_100",
+    "7": "Automation & Skills",
+    "8": "Daily Summaries"
+  },
+  "skip_names": [
+    ".git",
+    "__pycache__",
+    "node_modules",
+    ".agents",
+    ".netlify",
+    "wiki",
+    ".tmp.driveupload",
+    "md-cache",
+    "Sinav_Paketleri"
+  ],
+  "root_protected_pattern": "(?i)(README|LICENSE|CONTRIBUTING|CV|config\\.yaml|workspace\\.json)",
+  "homework_pattern": "(?i)(?:ProbDefn|Study[\\s_\\-]?Set|Stud[yi][\\s_\\-]?s[ae]t|Stdy[\\s_\\-]?set|Home[\\s_\\-]?w[o0]?rk|Hmwk|Assign(?:m[ae]nt)?|Worksheet|Midterm|M[iı]dt[ea]rm|Exercise(?:s)?|(?:^|[\\s_\\-\\.])(HW\\d*|Odev|Ödev|[OÖ]d[ea]v|Problem|Pr[o0]b[l]?em|PS\\d*|Quiz|Qu[iı]z|Exam|Ex[ae]m|Final|Cal[iı][sş]ma|Soru(?:lar)?|Lab\\d*|Proje(?:ct)?\\d*)(?:$|[\\s_\\-\\.\\d]))",
+  "solution_pattern": "(?i)(?:_S(?:oln)?(?:$|[\\s_\\-\\.])|Solutions?(?:$|[\\s_\\-\\.])|Answer[\\s_\\-]?Key)",
+  "project_skip_pattern": "(?i)(ProbDefn|Template|Input)",
+  "custom_project_patterns": []
+}

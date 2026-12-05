@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Knowledge Engine — Canlı Durum Paneli</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --panel: #ffffff;
+      --panel-2: #f8fafc;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #57606a;
+      --green: #1a7f37;
+      --blue: #0969da;
+      --yellow: #9a6700;
+      --red: #cf222e;
+      --purple: #8250df;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .title-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    h1 { font-size: 20px; margin: 0; font-weight: 600; color: var(--text); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+    .badge-green { background: #dafbe1; color: var(--green); border-color: #aceebb; }
+    .badge-blue { background: #ddf4ff; color: var(--blue); border-color: #80ccff; }
+    .badge-yellow { background: #fff8c5; color: var(--yellow); border-color: #eac54f; }
+    .badge-red { background: #ffebe9; color: var(--red); border-color: #ffcecb; }
+    .badge-muted { background: #eaeef2; color: var(--muted); border-color: #d0d7de; }
+
+    .header-meta { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(31,35,40,.04);
+      transition: background .15s, border-color .15s;
+    }
+    button:hover { background: #f3f4f6; border-color: #afb8c1; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary { background: #0969da; border-color: #0969da; color: #ffffff; }
+    button.primary:hover { background: #0550ae; }
+    button.warn { border-color: #d4a72c; color: #7d4e00; background: #fff8c5; }
+    button.warn:hover { background: #fae17d; }
+    button.danger { border-color: #ff8182; color: #cf222e; background: #ffebe9; }
+    button.danger:hover { background: #ffd8d3; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      box-shadow: 0 1px 3px rgba(31,35,40,.04);
+    }
+    .card-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .04em; }
+    .card-val { font-size: 20px; font-weight: 600; margin-bottom: 4px; color: var(--text); }
+    .card-sub { font-size: 12px; color: var(--muted); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(31,35,40,.04);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .panel-body { padding: 12px 16px; overflow-x: auto; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eaeef2; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    tr:last-child td { border-bottom: none; }
+    code {
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12px;
+      background: #eff1f3;
+      color: #1f2328;
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+
+    .tabs { display: flex; gap: 6px; }
+    .tab-btn {
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      box-shadow: none;
+    }
+    .tab-btn.active { background: var(--panel); border-color: var(--border); color: var(--text); }
+
+    .log-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      max-height: 360px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-err { color: #cf222e; font-weight: 500; }
+    .log-warn { color: #9a6700; }
+    .log-ok { color: #1a7f37; }
+    .log-info { color: #24292f; }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(31,35,40,.14);
+      display: none;
+      z-index: 999;
+    }
+    .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .filter-input {
+      padding: 5px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      background: #ffffff;
+      color: var(--text);
+      min-width: 220px;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(31, 35, 40, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 1000;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: min(920px, 96vw);
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 16px 40px rgba(31, 35, 40, 0.2);
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 14px 18px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #f6f8fa;
+    }
+    .msg-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .msg-card.user { border-left: 4px solid var(--blue); }
+    .msg-card.assistant { border-left: 4px solid var(--green); }
+    .msg-role { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+    .msg-text {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .modal-foot {
+      padding: 12px 18px;
+      background: var(--panel-2);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1 id="pageTitleHeading">Autonomous Knowledge Engine</h1>
+        <span id="overallBadge" class="badge badge-muted">Yükleniyor...</span>
+      </div>
+      <div class="header-meta">
+        <label style="cursor:pointer; display:flex; align-items:center; gap:6px;">
+          <input type="checkbox" id="autoRefresh" checked /> Canlı Yenileme (3 sn)
+        </label>
+        <span id="lastUpdate">—</span>
+        <button onclick="fetchStatus(true)">↻ Yenile</button>
+      </div>
+    </header>
+
+    <div id="desktopWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #d4a72c; background:#fff8c5; color:#6e4700; font-size:13px; font-weight:500;"></div>
+
+    <div class="controls">
+      <button class="primary" onclick="runAction('run_newfile')">▶ Şimdi Çalıştır (NewFileWatch)</button>
+      <button onclick="runAction('run_organize')">🗂️ Sadece Düzenle (Organize)</button>
+      <button onclick="runAction('run_audit')">🌙 Gece Denetimi (DailyAudit)</button>
+      <button class="warn" onclick="runAction('reset_quota')">⚡ Kota Kilidini Sıfırla</button>
+      <button class="danger" onclick="runAction('clear_lock')">🔓 Bayat Kilidi Temizle</button>
+      <button onclick="window.open('/harita', '_blank')">🗺️ Dosya Haritası</button>
+      <button onclick="runAction('refresh_map')">🔄 Haritayı Güncelle</button>
+      <button onclick="runAction('open_log')">📄 izleyici.log Aç</button>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-label">Motor & Kilit Durumu</div>
+        <div id="cardEngineVal" class="card-val">—</div>
+        <div id="cardEngineSub" class="card-sub">—</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Gemini Ortak Kotası</div>
+        <div id="cardQuotaVal" class="card-val">—</div>
+        <div id="cardQuotaSub" class="card-sub">—</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Öncelik Kuyruğu & Ham Dosya</div>
+        <div id="cardQueueVal" class="card-val">—</div>
+        <div id="cardQueueSub" class="card-sub">—</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Sonraki Otomatik Tur</div>
+        <div id="cardNextVal" class="card-val">—</div>
+        <div id="cardNextSub" class="card-sub">—</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <span>Öncelik Kuyruğu & Bekleyen Ham Dosyalar</span>
+          <span id="queueCountBadge" class="badge badge-muted">0</span>
+        </div>
+        <div class="panel-body" id="queueContainer"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <span id="tasksPanelHeader">Windows Görev Zamanlayıcı (AKE_*)</span>
+          <button style="padding:3px 8px; font-size:12px;" onclick="runAction('refresh_tasks')">Görevleri Sorgula</button>
+        </div>
+        <div class="panel-body" id="tasksContainer"></div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span>Konuşma Geçmişleri (oturumlar.json)</span>
+          <span id="sessionsCountBadge" class="badge badge-muted">0</span>
+        </div>
+        <div class="filter-bar">
+          <input type="text" id="sessionSearch" class="filter-input" placeholder="Ders, ödev veya model ara..." oninput="renderSessions()" />
+          <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer;">
+            <input type="checkbox" id="sessionOnlyOk" onchange="renderSessions()" /> Sadece başarılı (0)
+          </label>
+        </div>
+      </div>
+      <div class="panel-body" id="sessionsContainer"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="izleyici" onclick="switchLogTab('izleyici', this)">izleyici.log (Son 80)</button>
+          <button class="tab-btn" data-tab="canliCikti" onclick="switchLogTab('canliCikti', this)">canli-cikti.log</button>
+          <button class="tab-btn" data-tab="canliHata" onclick="switchLogTab('canliHata', this)">canli-hata.log</button>
+          <button class="tab-btn" data-tab="panel" onclick="switchLogTab('panel', this)">Panel İşlem / Hata Günlüğü</button>
+        </div>
+        <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer;">
+          <input type="checkbox" id="pinBottom" checked /> En alta sabitle
+        </label>
+      </div>
+      <div class="panel-body">
+        <div id="logBox" class="log-box">Yükleniyor...</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="convModal" class="modal-backdrop" onclick="if(event.target===this) closeConvModal()">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <div id="modalTitle" style="font-size:16px; font-weight:600;">Konuşma Geçmişi</div>
+          <div id="modalMeta" style="font-size:12px; color:var(--muted); margin-top:3px;"></div>
+        </div>
+        <button onclick="closeConvModal()">✕ Kapat</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-foot">
+        <button onclick="copyModalCli()">⌨️ CLI Komutunu Kopyala</button>
+        <button class="primary" onclick="copyModalMarkdown()">📋 Sohbeti Kopyala (Markdown)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="filesModal" class="modal-backdrop" onclick="if(event.target===this) closeFilesModal()">
+    <div class="modal" style="width:min(760px, 95vw);">
+      <div class="modal-head">
+        <div>
+          <div id="filesModalTitle" style="font-size:16px; font-weight:600;">Tamamlanan Dosyalar</div>
+          <div id="filesModalMeta" style="font-size:12px; color:var(--muted); margin-top:3px;"></div>
+        </div>
+        <button onclick="closeFilesModal()">✕ Kapat</button>
+      </div>
+      <div id="filesModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="fileViewerModal" class="modal-backdrop" onclick="if(event.target===this) closeFileViewer()">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <div id="fvTitle" style="font-size:16px; font-weight:600;">Dosya Önizleme</div>
+          <div id="fvMeta" style="font-size:12px; color:var(--muted); margin-top:3px;"></div>
+        </div>
+        <button onclick="closeFileViewer()">✕ Kapat</button>
+      </div>
+      <div class="modal-body">
+        <pre id="fvContent" class="msg-text" style="background:#ffffff; border:1px solid var(--border); border-radius:8px; padding:14px; font-family:Consolas, 'Cascadia Code', monospace; font-size:12.5px; line-height:1.55;"></pre>
+      </div>
+      <div class="modal-foot">
+        <button onclick="copyFileViewer()">📋 İçeriği Kopyala</button>
+        <button onclick="revealFileViewerExternal(this)">📍 Klasörde Göster</button>
+        <button class="primary" onclick="openFileViewerExternal(this)">🗗 Dış Uygulamada Aç</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentTab = 'izleyici';
+    let lastData = null;
+    const clientPanelLogs = [];
+
+    function logPanelEvent(level, msg) {
+      const ts = new Date().toTimeString().slice(0, 8);
+      clientPanelLogs.push(`[${ts}] [UI-${level}] ${msg}`);
+      if (clientPanelLogs.length > 60) clientPanelLogs.shift();
+      if (currentTab === 'panel') renderLogs();
+    }
+
+    window.addEventListener('error', (ev) => {
+      logPanelEvent('HATA', `${ev.message} (${ev.filename || ''}:${ev.lineno || ''})`);
+    });
+
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.borderColor = isErr ? 'var(--red)' : 'var(--green)';
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = 'none'; }, 3500);
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function formatSec(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return m > 0 ? `${m} dk ${s} sn` : `${s} sn`;
+    }
+
+    function resultLabel(code) {
+      if (code === 0) return '<span class="badge badge-green">0 (Başarılı)</span>';
+      if (code === 267009) return '<span class="badge badge-blue">267009 (Çalışıyor)</span>';
+      if (code === 267014) return '<span class="badge badge-yellow">267014 (Kesildi)</span>';
+      return `<span class="badge badge-muted">${esc(code)}</span>`;
+    }
+
+    function switchLogTab(tab, btn) {
+      currentTab = tab;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderLogs();
+    }
+
+    function renderLogs() {
+      const box = document.getElementById('logBox');
+      if (!lastData || !lastData.logs) return;
+      let lines = lastData.logs[currentTab] || [];
+      if (currentTab === 'panel') {
+        lines = [...lines, ...clientPanelLogs];
+      }
+      if (!lines.length) {
+        box.innerHTML = '<span class="empty">Kayıt yok.</span>';
+        return;
+      }
+      box.innerHTML = lines.map(line => {
+        let cls = 'log-info';
+        if (/ExitCode:\s*[1-9]|HATA|ERROR|failed/i.test(line)) cls = 'log-err';
+        else if (/UYARI|KOTA|ATLANDI|WARN/i.test(line)) cls = 'log-warn';
+        else if (/BASARILI|TAMAMLANDI|ExitCode:\s*0|ZIP_ACILDI|URETILDI|\[OK\]|\[UI-OK\]/i.test(line)) cls = 'log-ok';
+        return `<div class="${cls}">${esc(line)}</div>`;
+      }).join('');
+      if (document.getElementById('pinBottom').checked) {
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    function describeStage(target) {
+      const t = String(target || '');
+      if (/Asama 1.*Analiz/i.test(t)) return 'Aşama 1: Bağlam ve İşlem Planı (*_Plan.md)';
+      if (/Asama 2.*Excel/i.test(t)) return 'Aşama 2: Excel şablonu hesaplama ve *_Sonuclar.md';
+      if (/Asama 3.*Rapor/i.test(t)) return 'Aşama 3: Teknik raporlama, figürler ve LaTeX PDF';
+      if (/Asama 1.*Cozum/i.test(t)) return 'Aşama 1: Adım adım çözüm ve bağıntı çıkarımı (.md)';
+      if (/Asama 2.*PDF/i.test(t)) return 'Aşama 2: LaTeX (.tex) ve PDF derleme';
+      return '';
+    }
+
+    function render(data) {
+      lastData = data;
+      const appTitle = data.title || 'Autonomous Knowledge Engine';
+      const taskPrefix = data.taskPrefix || 'AKE_';
+      document.title = `${appTitle} — Canlı Durum Paneli`;
+      document.getElementById('pageTitleHeading').textContent = appTitle;
+      document.getElementById('tasksPanelHeader').textContent = `Windows Görev Zamanlayıcı (${taskPrefix}*)`;
+      document.getElementById('lastUpdate').textContent = `Son kontrol: ${data.timestamp}`;
+
+      const warnBanner = document.getElementById('desktopWarnBanner');
+      if (warnBanner) {
+        if (data.interactiveDesktop === false) {
+          warnBanner.textContent = `⚠️ Panel sunucusu görünür masaüstü dışında (${data.desktop || 'Bilinmeyen'}) çalışıyor; Excel/Word gibi harici pencereler ekranda görünmez. Lütfen sunucuyu masaüstü oturumunda başlatın.`;
+          warnBanner.style.display = 'block';
+        } else {
+          warnBanner.style.display = 'none';
+        }
+      }
+
+      const lock = data.lock || {};
+      const agy = data.agyProcesses || [];
+      const quota = data.quota || {};
+      const badge = document.getElementById('overallBadge');
+
+      if (lock.active && lock.alive) {
+        badge.className = 'badge badge-blue';
+        const activeLabel = lock.target ? lock.target : (lock.mode || 'Aktif');
+        badge.textContent = `● Çalışıyor: ${activeLabel}`;
+        document.getElementById('cardEngineVal').textContent = lock.target || 'Aktif Çalışıyor';
+        document.getElementById('cardEngineVal').style.fontSize = lock.target ? '15px' : '20px';
+        const stageDesc = describeStage(lock.target);
+        const metaLine = `${lock.model ? 'Model: ' + lock.model + ' | ' : ''}Mod: ${lock.mode || '?'} | PID: ${lock.pid || '?'} | Süre: ${lock.ageMinutes ?? '?'} dk`;
+        document.getElementById('cardEngineSub').innerHTML = stageDesc
+          ? `<div style="color:var(--blue); font-weight:500; margin-bottom:3px;">${esc(stageDesc)}</div><div>${esc(metaLine)}</div>`
+          : esc(metaLine);
+      } else if (lock.active && !lock.alive) {
+        badge.className = 'badge badge-red';
+        badge.textContent = '● Bayat Kilit Var';
+        document.getElementById('cardEngineVal').textContent = 'Bayat Kilit';
+        document.getElementById('cardEngineVal').style.fontSize = '20px';
+        document.getElementById('cardEngineSub').textContent = `Ölü PID: ${lock.pid || '?'} | Yaş: ${lock.ageMinutes ?? '?'} dk`;
+      } else if (quota.paused) {
+        badge.className = 'badge badge-yellow';
+        badge.textContent = '● Gemini Kota Beklemede';
+        document.getElementById('cardEngineVal').textContent = 'Hazır (Boşta)';
+        document.getElementById('cardEngineVal').style.fontSize = '20px';
+        document.getElementById('cardEngineSub').textContent = `Aktif kilit yok | agy.exe: ${agy.length}`;
+      } else {
+        badge.className = 'badge badge-green';
+        badge.textContent = '● Hazır / Sağlıklı';
+        document.getElementById('cardEngineVal').textContent = 'Hazır (Boşta)';
+        document.getElementById('cardEngineVal').style.fontSize = '20px';
+        document.getElementById('cardEngineSub').textContent = `Aktif kilit yok | agy.exe: ${agy.length}`;
+      }
+
+      if (quota.paused) {
+        document.getElementById('cardQuotaVal').textContent = formatSec(quota.remainingSec || 0);
+        document.getElementById('cardQuotaSub').textContent = `${quota.reason || 'Kota'} • Bitiş: ${(quota.pauseUntil || '').slice(11, 19)}`;
+      } else {
+        document.getElementById('cardQuotaVal').textContent = 'Açık';
+        document.getElementById('cardQuotaSub').textContent = 'Gemini ana modelleri kullanılabilir';
+      }
+
+      const queue = data.queue || [];
+      const pending = data.pendingFiles || [];
+      document.getElementById('cardQueueVal').textContent = `${queue.length} Kuyruk / ${pending.length} Ham`;
+      document.getElementById('cardQueueSub').textContent = queue.length ? `İlk hedef: ${queue[0].Course} / ${queue[0].FileName}` : 'Kuyruk boş';
+      document.getElementById('queueCountBadge').textContent = `${queue.length + pending.length}`;
+
+      const nextTask = (data.tasks || []).find(t => t.Task === `${taskPrefix}YeniDosya_Gunduz`) ||
+                       (data.tasks || []).find(t => /YeniDosya|NewFile/i.test(t.Task || '') && t.NextRun);
+      document.getElementById('cardNextVal').textContent = nextTask && nextTask.NextRun ? nextTask.NextRun.slice(11, 16) : '—';
+      document.getElementById('cardNextSub').textContent = `Harita: ${data.mapLastUpdated || '—'}`;
+
+      let qHtml = '';
+      if (queue.length) {
+        qHtml += '<table><thead><tr><th>Öncelik</th><th>Ders</th><th>Dosya</th><th>Kategori</th></tr></thead><tbody>';
+        qHtml += queue.map(q => `<tr><td><code>${esc(q.Tier)}</code></td><td>${esc(q.Course)}</td><td>${esc(q.FileName)}</td><td>${esc(q.Category)}</td></tr>`).join('');
+        qHtml += '</tbody></table>';
+      }
+      if (pending.length) {
+        qHtml += '<div style="margin-top:10px; font-size:12px; color:var(--muted);">Henüz kuyruğa girmemiş ham dosyalar:</div>';
+        qHtml += '<table><thead><tr><th>Ders</th><th>Dosya</th><th>Boyut</th></tr></thead><tbody>';
+        qHtml += pending.map(p => `<tr><td>${esc(p.course)}</td><td>${esc(p.name)}</td><td>${esc(p.sizeKB)} KB</td></tr>`).join('');
+        qHtml += '</tbody></table>';
+      }
+      if (!qHtml) qHtml = '<div class="empty">Bekleyen dosya veya kuyruk öğesi yok.</div>';
+      document.getElementById('queueContainer').innerHTML = qHtml;
+
+      const tasks = (data.tasks || []).filter(t => t.State !== 'Disabled');
+      const disabledCount = (data.tasks || []).length - tasks.length;
+      if (tasks.length) {
+        let tHtml = '<table><thead><tr><th>Görev</th><th>Durum</th><th>Son Çalışma</th><th>Sonraki</th><th>Sonuç</th></tr></thead><tbody>';
+        tHtml += tasks.map(t => `<tr>
+          <td><code>${esc(t.Task)}</code></td>
+          <td>${esc(t.State)}</td>
+          <td>${esc(t.LastRun || '—')}</td>
+          <td>${esc(t.NextRun || '—')}</td>
+          <td>${resultLabel(t.Result)}</td>
+        </tr>`).join('');
+        tHtml += `</tbody></table><div class="card-sub" style="margin-top:6px;">Devre dışı eski görev sayısı: ${disabledCount}</div>`;
+        document.getElementById('tasksContainer').innerHTML = tHtml;
+      } else {
+        document.getElementById('tasksContainer').innerHTML = `<div class="empty">${esc(data.tasksError || 'Görev bilgisi alınamadı.')}</div>`;
+      }
+
+      renderSessions();
+      renderLogs();
+    }
+
+    let currentModalConv = null;
+
+    function renderSessions() {
+      if (!lastData) return;
+      const q = (document.getElementById('sessionSearch')?.value || '').trim().toLowerCase();
+      const onlyOk = document.getElementById('sessionOnlyOk')?.checked;
+      let sessions = lastData.sessions || [];
+      if (onlyOk) sessions = sessions.filter(s => s.ExitCode === 0);
+      if (q) {
+        sessions = sessions.filter(s =>
+          String(s.Target || '').toLowerCase().includes(q) ||
+          String(s.Model || '').toLowerCase().includes(q) ||
+          String(s.Timestamp || '').toLowerCase().includes(q)
+        );
+      }
+      document.getElementById('sessionsCountBadge').textContent = sessions.length;
+      if (!sessions.length) {
+        document.getElementById('sessionsContainer').innerHTML = '<div class="empty">Eşleşen konuşma kaydı yok.</div>';
+        return;
+      }
+      let sHtml = '<table><thead><tr><th>Zaman</th><th>Ödev / Doküman</th><th>Model</th><th>Çıkış</th><th>Süre</th><th>Token</th><th>İşlemler</th></tr></thead><tbody>';
+      sHtml += sessions.map(s => {
+        const okBadge = s.ExitCode === 0 ? '<span class="badge badge-green">0</span>' : `<span class="badge badge-red">${esc(s.ExitCode)}</span>`;
+        const dur = s.DurationSec ? `${Math.round(s.DurationSec)} sn` : '—';
+        const tok = s.TotalTokens ? Number(s.TotalTokens).toLocaleString('tr-TR') : '—';
+        const cid = esc(s.ConversationId || '');
+        const transcriptBtns = s.hasTranscript
+          ? `<button style="padding:3px 8px; font-size:11px;" onclick="openConvModal('${cid}')">💬 Gör</button>
+             <button class="primary" style="padding:3px 8px; font-size:11px;" onclick="quickCopyConv('${cid}')">📋 Sohbeti Kopyala</button>`
+          : `<span style="font-size:11px; color:var(--muted);">Metin yok</span>`;
+        const fCount = Number(s.filesCount || 0);
+        const openFilesBtn = (s.ExitCode === 0 && fCount > 0)
+          ? `<button style="padding:3px 8px; font-size:11px; border-color:#aceebb; background:#dafbe1; color:#1a7f37;" onclick="openSessionFiles('${cid}', this)">📂 ${fCount === 1 ? 'Dosya Aç' : `Dosyalar (${fCount})`}</button>`
+          : '';
+        return `<tr>
+          <td style="white-space:nowrap;">${esc(s.Timestamp)}</td>
+          <td><strong>${esc(s.Target)}</strong></td>
+          <td><code>${esc(s.Model)}</code></td>
+          <td>${okBadge}</td>
+          <td style="white-space:nowrap;">${dur}</td>
+          <td>${tok}</td>
+          <td style="white-space:nowrap; display:flex; gap:5px; align-items:center;">
+            ${openFilesBtn}
+            ${transcriptBtns}
+            <button style="padding:3px 7px; font-size:11px;" title="CLI komutunu kopyala" onclick="copyCmd('${esc(s.ResumeCmd)}')">CLI</button>
+          </td>
+        </tr>`;
+      }).join('');
+      sHtml += '</tbody></table>';
+      document.getElementById('sessionsContainer').innerHTML = sHtml;
+    }
+
+    async function openConvModal(cid) {
+      const modal = document.getElementById('convModal');
+      document.getElementById('modalTitle').textContent = 'Yükleniyor...';
+      document.getElementById('modalMeta').textContent = '';
+      document.getElementById('modalBody').innerHTML = '<div class="empty">Konuşma geçmişi okunuyor...</div>';
+      modal.classList.add('open');
+      try {
+        const res = await fetch('/api/conversation?id=' + encodeURIComponent(cid));
+        const data = await res.json();
+        if (!data.ok) {
+          document.getElementById('modalTitle').textContent = 'Okunamadı';
+          document.getElementById('modalBody').innerHTML = `<div class="empty">${esc(data.message || 'Hata')}</div>`;
+          currentModalConv = null;
+          return;
+        }
+        currentModalConv = data;
+        document.getElementById('modalTitle').textContent = data.target || 'Konuşma Geçmişi';
+        document.getElementById('modalMeta').textContent = `${data.timestamp} • ${data.model} • ID: ${data.id}`;
+        document.getElementById('modalBody').innerHTML = data.messages.map(m => `
+          <div class="msg-card ${m.role === 'user' ? 'user' : 'assistant'}">
+            <div class="msg-role">${m.role === 'user' ? 'İstem (Otomasyon / Kullanıcı)' : 'Asistan Yanıtı'}</div>
+            <pre class="msg-text">${esc(m.text)}</pre>
+          </div>
+        `).join('');
+      } catch (e) {
+        document.getElementById('modalBody').innerHTML = `<div class="empty">Hata: ${esc(e)}</div>`;
+      }
+    }
+
+    function closeConvModal() {
+      document.getElementById('convModal').classList.remove('open');
+    }
+
+    function copyModalMarkdown() {
+      if (!currentModalConv || !currentModalConv.exportMarkdown) return;
+      navigator.clipboard.writeText(currentModalConv.exportMarkdown)
+        .then(() => showToast('Sohbet geçmişi kopyalandı!'));
+    }
+
+    function copyModalCli() {
+      if (!currentModalConv || !currentModalConv.resumeCmd) return;
+      navigator.clipboard.writeText(currentModalConv.resumeCmd)
+        .then(() => showToast('Kopyalandı: ' + currentModalConv.resumeCmd));
+    }
+
+    async function quickCopyConv(cid) {
+      try {
+        const res = await fetch('/api/conversation?id=' + encodeURIComponent(cid));
+        const data = await res.json();
+        if (!data.ok || !data.exportMarkdown) {
+          showToast(data.message || 'Konuşma metni bulunamadı.', true);
+          return;
+        }
+        await navigator.clipboard.writeText(data.exportMarkdown);
+        showToast(`"${data.target}" sohbeti kopyalandı!`);
+      } catch (e) {
+        showToast('Kopyalanamadı: ' + e, true);
+      }
+    }
+
+    let modalFilesList = [];
+    let currentFileViewer = null;
+    const IN_APP_EXTS = new Set(['.md', '.txt', '.tex', '.py', '.bas', '.log', '.json', '.m', '.ps1', '.csv']);
+    const BROWSER_TAB_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.html']);
+
+    async function _runFileAction(action, filePath, btnEl = null, busyText = '⏳ Başlatılıyor...') {
+      const prevHtml = btnEl ? btnEl.innerHTML : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = busyText;
+      }
+      try {
+        const res = await fetch('/api/action', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ action, path: filePath })
+        });
+        const data = await res.json();
+        showToast(data.message || (data.ok ? 'Tamamlandı' : 'İşlem başarısız'), !data.ok);
+        await fetchStatus(false);
+      } catch (e) {
+        logPanelEvent('HATA', `${action}: ${e}`);
+        showToast('İşlem gönderilemedi: ' + e, true);
+      } finally {
+        if (btnEl) {
+          btnEl.innerHTML = prevHtml;
+          btnEl.disabled = false;
+        }
+      }
+    }
+
+    async function openExternalFile(filePath, btnEl = null) {
+      await _runFileAction('open_file', filePath, btnEl, '⏳ Başlatılıyor...');
+    }
+
+    async function revealExternalFile(filePath, btnEl = null) {
+      await _runFileAction('reveal_file', filePath, btnEl, '⏳ Başlatılıyor...');
+    }
+
+    async function openInAppFile(filePath) {
+      try {
+        const res = await fetch('/api/read-file?path=' + encodeURIComponent(filePath));
+        const data = await res.json();
+        if (!data.ok) {
+          logPanelEvent('HATA', data.message || filePath);
+          showToast(data.message || 'Dosya okunamadı', true);
+          return;
+        }
+        currentFileViewer = data;
+        document.getElementById('fvTitle').textContent = data.name;
+        document.getElementById('fvMeta').textContent = data.relPath;
+        document.getElementById('fvContent').textContent = data.content || '(Boş dosya)';
+        document.getElementById('fileViewerModal').classList.add('open');
+        logPanelEvent('OK', `Panel içinde açıldı: ${data.name}`);
+      } catch (e) {
+        logPanelEvent('HATA', 'openInAppFile: ' + e);
+        showToast('Dosya okunamadı: ' + e, true);
+      }
+    }
+
+    async function openFileObj(f, btnEl = null) {
+      const ext = (f.ext || '').toLowerCase();
+      if (IN_APP_EXTS.has(ext)) {
+        await openInAppFile(f.path);
+      } else {
+        await openExternalFile(f.path, btnEl);
+      }
+    }
+
+    function openFileByIndex(idx, btnEl = null) {
+      const f = modalFilesList[idx];
+      if (!f) {
+        logPanelEvent('HATA', `Geçersiz dosya indeksi: ${idx}`);
+        return;
+      }
+      openFileObj(f, btnEl);
+    }
+
+    function revealFileByIndex(idx, btnEl = null) {
+      const f = modalFilesList[idx];
+      if (!f) {
+        logPanelEvent('HATA', `Geçersiz dosya indeksi: ${idx}`);
+        return;
+      }
+      revealExternalFile(f.path, btnEl);
+    }
+
+    function closeFileViewer() {
+      document.getElementById('fileViewerModal').classList.remove('open');
+    }
+
+    function copyFileViewer() {
+      if (!currentFileViewer) return;
+      navigator.clipboard.writeText(currentFileViewer.content || '')
+        .then(() => showToast('Dosya içeriği panoya kopyalandı!'));
+    }
+
+    function openFileViewerExternal(btnEl = null) {
+      if (!currentFileViewer) return;
+      openExternalFile(currentFileViewer.path, btnEl);
+    }
+
+    function revealFileViewerExternal(btnEl = null) {
+      if (!currentFileViewer) return;
+      revealExternalFile(currentFileViewer.path, btnEl);
+    }
+
+    async function openSessionFiles(cid, btnEl = null) {
+      try {
+        const res = await fetch('/api/session-files?id=' + encodeURIComponent(cid));
+        const data = await res.json();
+        const files = data.files || [];
+        if (!files.length) {
+          logPanelEvent('UYARI', `Dosya bulunamadı (oturum: ${cid})`);
+          showToast('Bu oturuma ait üretilmiş çıktı dosyası bulunamadı.', true);
+          return;
+        }
+        if (files.length === 1) {
+          await openFileObj(files[0], btnEl);
+          return;
+        }
+        modalFilesList = files;
+        document.getElementById('filesModalTitle').textContent = data.target || 'Tamamlanan Dosyalar';
+        document.getElementById('filesModalMeta').textContent = `${files.length} dosya bulundu — açmak istediğini seç`;
+        document.getElementById('filesModalBody').innerHTML = files.map((f, idx) => {
+          const ext = (f.ext || '').toLowerCase();
+          const isDeliverable = Boolean(f.isDeliverable) || /teslim|deliverable/i.test(f.relPath || '');
+          const badge = isDeliverable ? '<span class="badge badge-green" style="margin-left:6px;">Teslim Dosyası</span>' : '';
+          const inAppTag = IN_APP_EXTS.has(ext) ? '<span class="badge badge-blue" style="margin-left:6px;">Panelde Açılır</span>' : '';
+          const tabBtn = BROWSER_TAB_EXTS.has(ext)
+            ? `<button style="white-space:nowrap;" onclick="window.open('/api/raw-file?path=' + encodeURIComponent(modalFilesList[${idx}].path), '_blank')">🌐 Sekmede</button>`
+            : '';
+          return `<div class="msg-card" style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+            <div style="min-width:0;">
+              <div style="font-weight:600; font-size:13px;">${esc(f.name)} ${badge}${inAppTag}</div>
+              <div style="font-size:12px; color:var(--muted); word-break:break-all; margin-top:2px;">${esc(f.relPath)} • ${esc(f.sizeKB)} KB</div>
+            </div>
+            <div style="display:flex; gap:6px; flex-shrink:0; flex-wrap:wrap;">
+              <button style="white-space:nowrap;" onclick="revealFileByIndex(${idx}, this)">📍 Klasörde</button>
+              ${tabBtn}
+              <button class="primary" style="white-space:nowrap;" onclick="openFileByIndex(${idx}, this)">📂 Aç</button>
+            </div>
+          </div>`;
+        }).join('');
+        document.getElementById('filesModal').classList.add('open');
+      } catch (e) {
+        logPanelEvent('HATA', 'openSessionFiles: ' + e);
+        showToast('Dosyalar alınamadı: ' + e, true);
+      }
+    }
+
+    function closeFilesModal() {
+      document.getElementById('filesModal').classList.remove('open');
+    }
+
+    function copyCmd(cmd) {
+      navigator.clipboard.writeText(cmd).then(() => showToast('Kopyalandı: ' + cmd));
+    }
+
+    async function fetchStatus(forceTasks = false) {
+      try {
+        const res = await fetch('/api/status' + (forceTasks ? '?force=1' : ''));
+        const data = await res.json();
+        render(data);
+      } catch (e) {
+        document.getElementById('overallBadge').className = 'badge badge-red';
+        document.getElementById('overallBadge').textContent = '● Sunucu Bağlantısı Yok';
+      }
+    }
+
+    async function runAction(action) {
+      try {
+        const res = await fetch('/api/action', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ action })
+        });
+        const data = await res.json();
+        showToast(data.message || 'Tamamlandı', !data.ok);
+        setTimeout(() => fetchStatus(action === 'refresh_tasks'), 500);
+      } catch (e) {
+        showToast('İstek gönderilemedi: ' + e, true);
+      }
+    }
+
+    fetchStatus(true);
+    setInterval(() => {
+      if (document.getElementById('autoRefresh').checked) {
+        fetchStatus(false);
+      }
+    }, 3000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+SCANNER="$REPO_ROOT/scripts/privacy-scan.py"
+
+if [ ! -f "$SCANNER" ]; then
+    echo "[pre-commit] ERROR: Privacy scanner not found at $SCANNER" >&2
+    exit 1
+fi
+
+if command -v python >/dev/null 2>&1 && python -c "import sys; assert sys.version_info >= (3, 9)" >/dev/null 2>&1; then
+    exec python "$SCANNER"
+elif command -v python3 >/dev/null 2>&1 && python3 -c "import sys; assert sys.version_info >= (3, 9)" >/dev/null 2>&1; then
+    exec python3 "$SCANNER"
+elif command -v py >/dev/null 2>&1 && py -3 -c "import sys; assert sys.version_info >= (3, 9)" >/dev/null 2>&1; then
+    exec py -3 "$SCANNER"
+else
+    echo "[pre-commit] ERROR: Python 3.9+ is required to run scripts/privacy-scan.py; commit aborted." >&2
+    exit 1
+fi
