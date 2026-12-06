@@ -55,14 +55,14 @@ def _read_text_safe(path: Path) -> str:
 
 
 def _read_workspace_config(workspace: Path) -> Dict[str, Any]:
-    ws_file = workspace / "workspace.json"
-    if not ws_file.is_file():
-        return {}
-    try:
-        data = json.loads(_read_text_safe(ws_file))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    for ws_file in (workspace / ".agent" / "config" / "workspace.json", workspace / "workspace.json"):
+        if ws_file.is_file():
+            try:
+                data = json.loads(_read_text_safe(ws_file))
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+    return {}
 
 
 def _is_excluded_path(path: Path, workspace: Path) -> bool:

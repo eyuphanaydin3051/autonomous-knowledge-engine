@@ -206,8 +206,15 @@ def load_runtime_config(config_arg: Optional[str] = None) -> None:
         if not ws_file.is_absolute():
             ws_file = (cfg_dir / ws_file).resolve()
     else:
-        cand_ws = ROOT_DIR / "workspace.json"
-        ws_file = cand_ws if cand_ws.is_file() else (CORE_ROOT / "workspace.example.json")
+        ws_file = CORE_ROOT / "workspace.example.json"
+        for cand_ws in (
+            cfg_dir / "workspace.json",
+            ROOT_DIR / ".agent" / "config" / "workspace.json",
+            ROOT_DIR / "workspace.json",
+        ):
+            if cand_ws.is_file():
+                ws_file = cand_ws
+                break
 
     ws_data: Dict[str, Any] = {}
     if ws_file.is_file():

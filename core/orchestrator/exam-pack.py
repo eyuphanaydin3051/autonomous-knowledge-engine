@@ -1302,7 +1302,11 @@ def _resolve_config_for_map(args: argparse.Namespace, root_dir: Path) -> Optiona
         p = Path(args.config).resolve()
         if p.is_file():
             return p
-    for cand in (root_dir / "config.yaml", Path(__file__).resolve().parents[2] / "config.yaml"):
+    for cand in (
+        root_dir / ".agent" / "config" / "config.yaml",
+        root_dir / "config.yaml",
+        Path(__file__).resolve().parents[2] / "config.yaml",
+    ):
         if cand.is_file():
             return cand
     return None

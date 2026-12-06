@@ -166,9 +166,15 @@ if ws_file_raw:
     if not ws_file.is_absolute():
         ws_file = (cfg_dir / ws_file).resolve()
 else:
-    cand_ws = ws_root / "workspace.json"
-    cand_ex = core_root / "workspace.example.json"
-    ws_file = cand_ws if cand_ws.is_file() else cand_ex
+    ws_file = core_root / "workspace.example.json"
+    for cand_ws in (
+        cfg_dir / "workspace.json",
+        ws_root / ".agent" / "config" / "workspace.json",
+        ws_root / "workspace.json",
+    ):
+        if cand_ws.is_file():
+            ws_file = cand_ws
+            break
 
 ws_data = {}
 if ws_file.is_file():
@@ -198,7 +204,7 @@ out = {
     "workspace": ws_data,
     "env": env_map,
 }
-print(json.dumps(out, ensure_ascii=False))
+print(json.dumps(out, ensure_ascii=True))
 '@
 
     $pyCmd = Get-Command python -ErrorAction SilentlyContinue

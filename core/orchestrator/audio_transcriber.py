@@ -24,14 +24,14 @@ SUPPORTED_EXTENSIONS = {".m4a", ".mp3", ".mp4", ".wav"}
 
 
 def _read_workspace_config(workspace: Path) -> Dict[str, Any]:
-    ws_file = workspace / "workspace.json"
-    if not ws_file.is_file():
-        return {}
-    try:
-        data = json.loads(ws_file.read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    for ws_file in (workspace / ".agent" / "config" / "workspace.json", workspace / "workspace.json"):
+        if ws_file.is_file():
+            try:
+                data = json.loads(ws_file.read_text(encoding="utf-8-sig"))
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+    return {}
 
 
 def _detect_course(audio_path: Path, workspace: Path) -> str:

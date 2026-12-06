@@ -57,14 +57,14 @@ def _write_json_atomic(path: Path, data: Any) -> None:
 
 
 def _read_workspace_config(workspace: Path) -> Dict[str, Any]:
-    ws_file = workspace / "workspace.json"
-    if not ws_file.is_file():
-        return {}
-    try:
-        data = json.loads(_read_text_safe(ws_file))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    for ws_file in (workspace / ".agent" / "config" / "workspace.json", workspace / "workspace.json"):
+        if ws_file.is_file():
+            try:
+                data = json.loads(_read_text_safe(ws_file))
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+    return {}
 
 
 def _local_tz():
@@ -255,7 +255,12 @@ def _vevent_to_deadline(
 
 
 def _deadlines_json_path(workspace: Path) -> Path:
-    return workspace / "deadlines.json"
+    cfg_dir = workspace / ".agent" / "config"
+    cfg_cand = cfg_dir / "deadlines.json"
+    root_cand = workspace / "deadlines.json"
+    if cfg_cand.is_file() or (cfg_dir.is_dir() and not root_cand.is_file()):
+        return cfg_cand
+    return root_cand
 
 
 def _make_deadline_id(course: str, title: str, due_iso: str) -> str:
