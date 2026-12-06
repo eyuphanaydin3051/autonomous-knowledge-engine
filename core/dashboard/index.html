@@ -414,6 +414,7 @@
           <input type="checkbox" id="autoRefresh" checked /> Canlı Yenileme (3 sn)
         </label>
         <span id="lastUpdate">—</span>
+        <button id="modelSettingsHeaderBtn" onclick="openModelSettingsModal()" title="Görevlerin varsayılan model ve effort ayarlarını düzenle">⚙️ Model Ayarları</button>
         <button id="themeToggleBtn" onclick="toggleTheme()" title="Tema Değiştir">🌙 Koyu Tema</button>
         <button onclick="fetchStatus(true)">↻ Yenile</button>
       </div>
@@ -478,6 +479,7 @@
         <div class="card-actions">
           <button id="probeQuotaBtn" class="btn-sm primary" onclick="probeQuota(this)">⚡ Şimdi Test Et</button>
           <button id="manualLockBtn" class="btn-sm warn" onclick="toggleManualQuotaLock(this)">🔒 Manuel Yedek Kilidi</button>
+          <button class="btn-sm" onclick="openModelSettingsModal()">⚙️ Model Ayarları</button>
         </div>
       </div>
       <div class="card">
@@ -775,6 +777,34 @@
           <button class="btn-sm primary" onclick="executeDryRun(this)">▶ Simülasyonu Çalıştır</button>
         </div>
         <div id="dryRunResultsBox"><div class="empty">Simülasyonu başlatmak için yukarıdaki butona tıklayın.</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="modelSettingsModal" class="modal-backdrop" onclick="if(event.target===this) closeModelSettingsModal()">
+    <div class="modal" style="width:min(960px, 96vw);">
+      <div class="modal-head">
+        <div>
+          <div style="font-size:16px; font-weight:600;">⚙️ Görev Model &amp; Effort Ayarları (config.yaml)</div>
+          <div id="modelSettingsMeta" style="font-size:12px; color:var(--muted); margin-top:3px;">Hydrogen, Neon veya Carbon ailesini ve Effort (Low / Medium / High) seviyesini her görev türü için doğrudan seçebilirsiniz.</div>
+        </div>
+        <button onclick="closeModelSettingsModal()">✕ Kapat</button>
+      </div>
+      <div class="modal-body">
+        <div class="msg-card" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+          <span style="font-size:12.5px; font-weight:600;">Hazır Profiller:</span>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <button class="btn-sm" onclick="applyModelPreset('eco')">⚡ Ekonomik (Kota Dostu)</button>
+            <button class="btn-sm primary" onclick="applyModelPreset('balanced')">⚖️ Dengeli (Önerilen)</button>
+            <button class="btn-sm warn" onclick="applyModelPreset('max')">🚀 Maksimum Kalite</button>
+          </div>
+        </div>
+        <div id="modelSettingsList"><div class="empty">Model ayarları yükleniyor...</div></div>
+      </div>
+      <div class="modal-foot">
+        <button onclick="loadModelSettings()">↻ Mevcut Ayarları Geri Yükle</button>
+        <button onclick="closeModelSettingsModal()">İptal</button>
+        <button id="saveModelSettingsBtn" class="primary" onclick="saveModelSettings(this)">💾 Ayarları Kaydet</button>
       </div>
     </div>
   </div>
@@ -2229,6 +2259,140 @@
       const vCls = res.verdict === 'NO_BUG_FOUND' ? 'badge-green' : (res.verdict === 'BUG_CONFIRMED' ? 'badge-red' : 'badge-yellow');
       box.innerHTML = `<div style="font-size:12px;"><span class="badge ${vCls}">${esc(res.verdict)}</span> <strong>${esc(res.message)}</strong></div>`;
       refreshPhase3Panels();
+    }
+
+    let modelSettingsCache = null;
+
+    function openModelSettingsModal() {
+      const modal = document.getElementById('modelSettingsModal');
+      if (modal) modal.classList.add('open');
+      loadModelSettings();
+    }
+
+    function closeModelSettingsModal() {
+      const modal = document.getElementById('modelSettingsModal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    async function loadModelSettings() {
+      const box = document.getElementById('modelSettingsList');
+      if (box) box.innerHTML = '<div class="empty">config.yaml okunuyor...</div>';
+      try {
+        const res = await fetch('/api/models/config');
+        const data = await res.json();
+        if (!data || !data.ok) {
+          if (box) box.innerHTML = `<div style="color:var(--red); font-size:12px;">${esc((data && data.message) || 'Okunamadı.')}</div>`;
+          return;
+        }
+        modelSettingsCache = data;
+        const meta = document.getElementById('modelSettingsMeta');
+        if (meta && data.configPath) {
+          meta.textContent = `Aktif yapılandırma: ${data.configPath} — Kaydedilen seçimler bir sonraki turda anında geçerli olur.`;
+        }
+        renderModelSettingsRows(data);
+      } catch (e) {
+        if (box) box.innerHTML = `<div style="color:var(--red); font-size:12px;">Yükleme hatası: ${esc(e)}</div>`;
+      }
+    }
+
+    function renderModelSettingsRows(data) {
+      const box = document.getElementById('modelSettingsList');
+      if (!box || !data) return;
+      const families = data.families || [];
+      const efforts = data.efforts || [];
+      const roles = data.roles || [];
+      box.innerHTML = roles.map(r => {
+        const famOpts = families.map(f => `<option value="${esc(f.id)}" ${f.id === r.family ? 'selected' : ''}>${esc(f.label)}</option>`).join('');
+        const effOpts = efforts.map(e => `<option value="${esc(e.id)}" ${e.id === r.effort ? 'selected' : ''}>${esc(e.label)}</option>`).join('');
+        const fbStr = (r.fallbacks || []).join(', ');
+        return `<div class="msg-card" style="margin-bottom:8px;">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:10px;">
+            <div style="flex:1 1 240px; min-width:0;">
+              <div style="font-weight:600; font-size:13px;">${esc(r.label)}</div>
+              <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">${esc(r.desc)}</div>
+              <div style="margin-top:6px; font-size:11.5px; color:var(--muted);">
+                Aktif Model ID: <code id="mdl_prev_${esc(r.key)}">${esc(r.model)}</code>
+              </div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex:1 1 320px; justify-content:flex-end;">
+              <select id="mdl_fam_${esc(r.key)}" class="filter-input" style="flex:1 1 170px;" onchange="onModelRoleChange('${esc(r.key)}')">${famOpts}</select>
+              <select id="mdl_eff_${esc(r.key)}" class="filter-input" style="flex:0 1 130px;" onchange="onModelRoleChange('${esc(r.key)}')">${effOpts}</select>
+            </div>
+          </div>
+          <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <label style="font-size:11px; color:var(--muted); white-space:nowrap;">Yedek (Fallback) Zinciri:</label>
+            <input type="text" id="mdl_fb_${esc(r.key)}" class="filter-input" style="flex:1 1 220px; font-family:Consolas, monospace; font-size:11.5px;" value="${esc(fbStr)}" placeholder="virgülle ayrılmış yedek modeller..." />
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    function onModelRoleChange(roleKey) {
+      const fam = document.getElementById('mdl_fam_' + roleKey)?.value || '';
+      const eff = document.getElementById('mdl_eff_' + roleKey)?.value || '';
+      const prev = document.getElementById('mdl_prev_' + roleKey);
+      if (prev && fam && eff) {
+        prev.textContent = `${fam}-${eff}`;
+      }
+    }
+
+    function applyModelPreset(presetName) {
+      const presets = {
+        eco: {
+          homework_primary: ['gemini-4-neon', 'medium'],
+          project_primary: ['gemini-4-neon', 'high'],
+          audit_primary: ['gemini-4-hydrogen', 'high'],
+          report_audit_primary: ['gemini-4-neon', 'medium'],
+          standard_primary: ['gemini-4-hydrogen', 'medium'],
+          light_primary: ['gemini-4-hydrogen', 'low'],
+        },
+        balanced: {
+          homework_primary: ['gemini-4-neon', 'high'],
+          project_primary: ['gemini-4-carbon', 'medium'],
+          audit_primary: ['gemini-4-neon', 'medium'],
+          report_audit_primary: ['gemini-4-neon', 'high'],
+          standard_primary: ['gemini-4-hydrogen', 'medium'],
+          light_primary: ['gemini-4-hydrogen', 'low'],
+        },
+        max: {
+          homework_primary: ['gemini-4-neon', 'high'],
+          project_primary: ['gemini-4-carbon', 'high'],
+          audit_primary: ['gemini-4-neon', 'high'],
+          report_audit_primary: ['gemini-4-carbon', 'high'],
+          standard_primary: ['gemini-4-hydrogen', 'high'],
+          light_primary: ['gemini-4-hydrogen', 'low'],
+        },
+      };
+      const p = presets[presetName];
+      if (!p) return;
+      Object.entries(p).forEach(([k, [fam, eff]]) => {
+        const fEl = document.getElementById('mdl_fam_' + k);
+        const eEl = document.getElementById('mdl_eff_' + k);
+        if (fEl) fEl.value = fam;
+        if (eEl) eEl.value = eff;
+        onModelRoleChange(k);
+      });
+      showToast('Hazır profil uygulandı — kalıcı olması için "Ayarları Kaydet" butonuna basın.');
+    }
+
+    async function saveModelSettings(btnEl) {
+      if (!modelSettingsCache || !modelSettingsCache.roles) return;
+      const rolesPayload = {};
+      modelSettingsCache.roles.forEach(r => {
+        const fam = document.getElementById('mdl_fam_' + r.key)?.value || r.family;
+        const eff = document.getElementById('mdl_eff_' + r.key)?.value || r.effort;
+        const fbStr = document.getElementById('mdl_fb_' + r.key)?.value || '';
+        rolesPayload[r.key] = {
+          family: fam,
+          effort: eff,
+          fallbacks: fbStr,
+        };
+      });
+      const res = await postJson('/api/models/config', { roles: rolesPayload }, btnEl, '⏳ Kaydediliyor...');
+      if (res && res.ok) {
+        modelSettingsCache = res;
+        renderModelSettingsRows(res);
+      }
     }
 
     window.addEventListener('hashchange', restoreUiStateFromStorageOrHash);

@@ -1131,3 +1131,203 @@ def handle_notify_post(
         "raw": stdout.strip(),
         "settings": settings,
     }
+
+
+MODEL_FAMILIES: List[Dict[str, str]] = [
+    {"id": "gemini-4-hydrogen", "label": "Hydrogen (Hızlı & Ekonomik)"},
+    {"id": "gemini-4-neon", "label": "Neon (Dengeli & Güçlü)"},
+    {"id": "gemini-4-carbon", "label": "Carbon (Derin Analiz & Ağır)"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Harici)"},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (Ağır Harici)"},
+]
+
+MODEL_EFFORTS: List[Dict[str, str]] = [
+    {"id": "low", "label": "Low (Düşük)"},
+    {"id": "medium", "label": "Medium (Orta)"},
+    {"id": "high", "label": "High (Yüksek)"},
+]
+
+MODEL_ROLE_SPECS: List[Dict[str, str]] = [
+    {
+        "key": "homework_primary",
+        "fallback_key": "homework_fallbacks",
+        "label": "Ödev Çözümleri",
+        "desc": "Problem seti, ödev ve iki aşamalı soru çözümleri",
+        "default": "gemini-4-neon-high",
+    },
+    {
+        "key": "project_primary",
+        "fallback_key": "project_fallbacks",
+        "label": "Proje & Excel İşlemleri",
+        "desc": "Çok aşamalı proje analizi, Excel şablonları ve teknik raporlar",
+        "default": "gemini-4-carbon-high",
+    },
+    {
+        "key": "audit_primary",
+        "fallback_key": "audit_fallbacks",
+        "label": "Gece Konu/Ödev & Diyagram Denetimi",
+        "desc": "DailyAudit / NightPipeline kalite, TikZ diyagram ve cerrahi düzeltme",
+        "default": "gemini-4-neon-medium",
+    },
+    {
+        "key": "report_audit_primary",
+        "fallback_key": "report_audit_fallbacks",
+        "label": "Gece Proje Rapor Denetimi",
+        "desc": "Profil rapor denetimi (LaTeX/Word teknik proje raporları)",
+        "default": "gemini-4-carbon-high",
+    },
+    {
+        "key": "standard_primary",
+        "fallback_key": "standard_fallbacks",
+        "label": "Konu Anlatımı & Günlük Özet PDF",
+        "desc": "Standart ders notu, konu özeti ve günlük özet PDF derleme",
+        "default": "gemini-4-hydrogen-medium",
+    },
+    {
+        "key": "light_primary",
+        "fallback_key": "light_fallbacks",
+        "label": "Hafif İşler, Formül & Kota Testi",
+        "desc": "Formül kağıtları, kısa özetler, triyaj ve kota probe testi",
+        "default": "gemini-4-hydrogen-low",
+    },
+]
+
+_VALID_FAMILY_IDS = {f["id"] for f in MODEL_FAMILIES}
+_VALID_EFFORT_IDS = {e["id"] for e in MODEL_EFFORTS}
+_VALID_MODEL_TOKEN_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._\-]{1,63}$")
+
+
+def _split_model_id(model_id: str) -> Tuple[str, str]:
+    raw = str(model_id or "").strip()
+    for eff in ("low", "medium", "high"):
+        suffix = "-" + eff
+        if raw.endswith(suffix):
+            fam = raw[: -len(suffix)]
+            if fam in _VALID_FAMILY_IDS:
+                return fam, eff
+    return "", ""
+
+
+def get_model_settings(config_path: Path) -> Dict[str, Any]:
+    """Read `models` section from `config.yaml` with parsed family/effort metadata."""
+    cfg_resolved = Path(config_path).resolve()
+    with _CONFIG_LOCK:
+        cfg = _load_yaml_dict(cfg_resolved)
+
+    models_cfg = cfg.get("models")
+    if not isinstance(models_cfg, dict):
+        models_cfg = {}
+
+    roles: List[Dict[str, Any]] = []
+    for spec in MODEL_ROLE_SPECS:
+        k = spec["key"]
+        fb_k = spec["fallback_key"]
+        val = str(models_cfg.get(k) or spec["default"]).strip()
+        fam, eff = _split_model_id(val)
+        fb_raw = models_cfg.get(fb_k)
+        fallbacks = [str(x).strip() for x in fb_raw if str(x).strip()] if isinstance(fb_raw, list) else []
+        roles.append(
+            {
+                "key": k,
+                "fallbackKey": fb_k,
+                "label": spec["label"],
+                "desc": spec["desc"],
+                "model": val,
+                "family": fam or "gemini-4-neon",
+                "effort": eff or "medium",
+                "isCustom": not bool(fam and eff),
+                "fallbacks": fallbacks,
+            }
+        )
+
+    return {
+        "ok": True,
+        "configPath": str(cfg_resolved),
+        "families": MODEL_FAMILIES,
+        "efforts": MODEL_EFFORTS,
+        "roles": roles,
+    }
+
+
+def save_model_settings(config_path: Path, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Validate and atomically save `models` settings into `config.yaml`."""
+    if not isinstance(body, dict):
+        return 400, {"ok": False, "message": "Geçersiz istek gövdesi."}
+
+    roles_payload = body.get("roles")
+    if not isinstance(roles_payload, dict) or not roles_payload:
+        return 400, {"ok": False, "message": "Güncellenecek model rolü bulunamadı."}
+
+    spec_by_key = {s["key"]: s for s in MODEL_ROLE_SPECS}
+    updates: Dict[str, Any] = {}
+
+    for role_key, role_val in roles_payload.items():
+        if role_key not in spec_by_key:
+            continue
+        spec = spec_by_key[role_key]
+        if isinstance(role_val, dict):
+            fam = str(role_val.get("family") or "").strip()
+            eff = str(role_val.get("effort") or "").strip().lower()
+            explicit = str(role_val.get("model") or "").strip()
+            if fam in _VALID_FAMILY_IDS and eff in _VALID_EFFORT_IDS:
+                model_id = f"{fam}-{eff}"
+            elif explicit and _VALID_MODEL_TOKEN_RE.match(explicit):
+                model_id = explicit
+            else:
+                return 400, {
+                    "ok": False,
+                    "message": f"Geçersiz model/effort seçimi ({spec['label']}).",
+                }
+            updates[role_key] = model_id
+            if "fallbacks" in role_val:
+                fb_in = role_val.get("fallbacks")
+                if isinstance(fb_in, str):
+                    fb_list = [x.strip() for x in fb_in.split(",") if x.strip()]
+                elif isinstance(fb_in, list):
+                    fb_list = [str(x).strip() for x in fb_in if str(x).strip()]
+                else:
+                    fb_list = []
+                for fb_item in fb_list:
+                    if not _VALID_MODEL_TOKEN_RE.match(fb_item):
+                        return 400, {
+                            "ok": False,
+                            "message": f"Geçersiz yedek model adı: {fb_item}",
+                        }
+                updates[spec["fallback_key"]] = fb_list
+        elif isinstance(role_val, str) and _VALID_MODEL_TOKEN_RE.match(role_val.strip()):
+            updates[role_key] = role_val.strip()
+
+    if not updates:
+        return 400, {"ok": False, "message": "Geçerli bir model değişikliği gönderilmedi."}
+
+    cfg_resolved = Path(config_path).resolve()
+    cfg_resolved.parent.mkdir(parents=True, exist_ok=True)
+    with _CONFIG_LOCK:
+        try:
+            import yaml  # type: ignore
+
+            raw_text = _read_text_safe(cfg_resolved)
+            loaded = yaml.safe_load(raw_text) if raw_text.strip() else {}
+            if not isinstance(loaded, dict):
+                loaded = {}
+            models_blk = loaded.get("models")
+            if not isinstance(models_blk, dict):
+                models_blk = {}
+                loaded["models"] = models_blk
+            for k, v in updates.items():
+                models_blk[k] = v
+            dumped = yaml.safe_dump(
+                loaded,
+                allow_unicode=True,
+                sort_keys=False,
+                default_flow_style=False,
+            )
+            tmp_path = cfg_resolved.with_suffix(cfg_resolved.suffix + ".tmp")
+            tmp_path.write_text(dumped, encoding="utf-8")
+            os.replace(str(tmp_path), str(cfg_resolved))
+        except Exception as exc:
+            return 500, {"ok": False, "message": f"config.yaml yazılamadı: {exc}"}
+
+    fresh = get_model_settings(cfg_resolved)
+    fresh["message"] = "Model ayarları config.yaml dosyasına kaydedildi. Bir sonraki turda anında geçerli olacaktır."
+    return 200, fresh

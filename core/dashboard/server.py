@@ -1940,6 +1940,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             payload["notifications"] = payload.get("notifications", [])
             payload["notificationSettings"] = phase5_api.get_notification_settings(CONFIG_PATH)
             self._send_json(200, payload)
+        elif req_path == "/api/models/config":
+            cfg_p = _resolve_runtime_cfg_path()
+            self._send_json(200, phase5_api.get_model_settings(cfg_p))
         elif req_path == "/api/conversation":
             qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
@@ -2063,6 +2066,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         if req_path == "/api/notify/test":
             code, res = phase5_api.handle_notify_post(CONFIG_PATH, SCRIPTS_DIR, body)
             panel_log("OK" if res.get("ok") else "HATA", f"notify: {res.get('message', res.get('suppressed_reason', ''))}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/models/config":
+            cfg_p = _resolve_runtime_cfg_path()
+            code, res = phase5_api.save_model_settings(cfg_p, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"models/config: {res.get('message', '')}")
             self._send_json(code, res)
             return
 
