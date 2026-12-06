@@ -174,6 +174,51 @@
     }
     .live-sep { color: var(--border); user-select: none; }
 
+    .live-run-banner {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 3px rgba(31,35,40,.04);
+    }
+    .live-run-banner.state-running,
+    .live-run-banner.state-starting { border-left-color: var(--blue); background: linear-gradient(90deg, rgba(9,105,218,.04), transparent 55%), var(--panel); }
+    .live-run-banner.state-completed { border-left-color: var(--green); }
+    .live-run-banner.state-failed,
+    .live-run-banner.state-interrupted { border-left-color: var(--red); }
+    .live-run-banner.state-paused,
+    .live-run-banner.state-stopped { border-left-color: var(--yellow); }
+    .live-run-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .live-run-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; }
+    .live-run-progress { margin-top: 10px; }
+    .live-run-track { width: 100%; height: 9px; background: var(--code-bg); border-radius: 999px; overflow: hidden; }
+    .live-run-fill { height: 100%; background: var(--blue); border-radius: 999px; transition: width .3s ease; }
+    .live-run-model {
+      margin-top: 9px;
+      padding: 7px 11px;
+      border-radius: 7px;
+      border: 1px solid rgba(9,105,218,.28);
+      background: rgba(9,105,218,.06);
+      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .live-run-events {
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .live-ev-chip { background: var(--code-bg); padding: 2px 7px; border-radius: 5px; font-family: Consolas, monospace; font-size: 11px; color: var(--text); }
+
     .grid-2 {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -393,16 +438,20 @@
     </div>
 
     <div class="controls">
-      <button class="primary" onclick="runAction('run_newfile')">▶ Şimdi Çalıştır (NewFileWatch)</button>
-      <button onclick="runAction('run_organize')">🗂️ Sadece Düzenle (Organize)</button>
-      <button onclick="runAction('run_night_pipeline')">🌙 Gece Hattını Başlat</button>
-      <button onclick="runAction('run_audit')">🌙 Gece Denetimi (DailyAudit)</button>
+      <button id="btn_run_newfile" class="primary" title="Yeni eklenen veya bekleyen ham dosyaları tespit edip işler (NewFileWatch)" onclick="runAction('run_newfile', this)">▶ Şimdi Çalıştır (NewFileWatch)</button>
+      <button id="btn_run_organize" title="Yalnızca kökteki dağınık dosyaları ve medyaları ders klasörlerine taşır, kuyruğu yeniler (Organize)" onclick="runAction('run_organize', this)">🗂️ Sadece Düzenle (Organize)</button>
+      <button id="btn_run_night_pipeline" title="Kuyruğu işler + Gece Denetimi + Günlük Özet PDF sürecini baştan sona çalıştırır (NightPipeline)" onclick="runAction('run_night_pipeline', this)">🌙 Gece Hattını Başlat</button>
+      <button id="btn_run_audit" title="Yeni dosya işlemeden yalnızca mevcut dosyaların kalite/diyagram denetimini yapar ve Günlük Özet PDF üretir (DailyAudit)" onclick="runAction('run_audit', this)">📋 Sadece Denetim &amp; Özet (DailyAudit)</button>
       <button id="topPauseBtn" class="warn" onclick="togglePauseLock()">⏸ Güvenli Duraklat</button>
       <button class="danger" onclick="clearStaleLock()">🔓 Bayat Kilidi Temizle</button>
       <button onclick="window.open('/harita', '_blank')">🗺️ Dosya Haritası</button>
-      <button onclick="runAction('refresh_map')">🔄 Haritayı Güncelle</button>
+      <button onclick="runAction('refresh_map', this)">🔄 Haritayı Güncelle</button>
       <button onclick="openDryRunModal()">🧪 Dry-Run Önizle</button>
-      <button onclick="runAction('open_log')">📄 izleyici.log Aç</button>
+      <button onclick="runAction('open_log', this)">📄 izleyici.log Aç</button>
+    </div>
+
+    <div id="liveRunBanner" class="live-run-banner">
+      <div class="empty" style="padding:2px 0;">Henüz bu oturumda çalışan veya tamamlanan tur kaydı yok — yukarıdaki butonlardan bir işlem başlatabilirsiniz.</div>
     </div>
 
     <div class="cards">
@@ -1101,9 +1150,133 @@
       renderSessions();
       renderLogs();
       renderLiveStrip(data);
+      renderLiveRunBanner(data);
       updatePhase3Indicators(data);
       updatePhase4Indicators(data);
       updatePhase6Indicators(data);
+    }
+
+    function fmtSec(sec) {
+      const s = Math.max(0, Math.floor(Number(sec || 0)));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    }
+
+    function jumpToLogTab(tab) {
+      const btn = document.querySelector(`[data-tab="${tab}"]`);
+      switchLogTab(tab, btn);
+      const box = document.getElementById('logBox');
+      if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function renderLiveRunBanner(data) {
+      const box = document.getElementById('liveRunBanner');
+      if (!box) return;
+      const lr = (data && data.liveRun) || {};
+      const state = String(lr.state || 'idle').toLowerCase();
+      const isActive = (state === 'running' || state === 'starting');
+
+      const btnMeta = [
+        ['btn_run_newfile', 'NewFileWatch', '▶ Şimdi Çalıştır (NewFileWatch)'],
+        ['btn_run_organize', 'Organize', '🗂️ Sadece Düzenle (Organize)'],
+        ['btn_run_night_pipeline', 'NightPipeline', '🌙 Gece Hattını Başlat'],
+        ['btn_run_audit', 'DailyAudit', '📋 Sadece Denetim & Özet (DailyAudit)'],
+      ];
+      btnMeta.forEach(([id, modeName, defLabel]) => {
+        const b = document.getElementById(id);
+        if (!b) return;
+        b.disabled = isActive;
+        if (isActive && lr.mode === modeName) {
+          b.textContent = `⏳ ${modeName} Çalışıyor...`;
+        } else {
+          b.textContent = defLabel;
+        }
+      });
+
+      box.className = `live-run-banner state-${state}`;
+      if (state === 'idle' && !lr.mode) {
+        box.innerHTML = '<div class="empty" style="padding:2px 0;">Henüz bu oturumda çalışan veya tamamlanan tur kaydı yok — yukarıdaki butonlardan bir işlem başlatabilirsiniz.</div>';
+        return;
+      }
+
+      let liveSec = Number(lr.elapsedSec ?? lr.durationSec ?? 0);
+      if (isActive && lr.startedAt) {
+        const parsedMs = Date.parse(lr.startedAt);
+        if (!Number.isNaN(parsedMs)) {
+          liveSec = Math.max(liveSec, Math.floor((Date.now() - parsedMs) / 1000));
+        }
+      }
+
+      const modeBadge = `<code>${esc(lr.mode || '—')}</code>`;
+      const pidBadge = lr.pid ? `<span class="badge badge-muted">PID: ${esc(lr.pid)}</span>` : '';
+      const evHtml = (lr.recentEvents && lr.recentEvents.length)
+        ? `<div class="live-run-events"><span style="font-weight:600; color:var(--text);">Son Adımlar:</span>${lr.recentEvents.slice(-5).map(e => `<span class="live-ev-chip">${esc(e)}</span>`).join('')}</div>`
+        : '';
+
+      if (isActive) {
+        const pct = Math.max(5, Math.min(100, Number(lr.percent || 5)));
+        const stepLbl = (lr.totalSteps > 0) ? `Adım ${esc(lr.step || 0)}/${esc(lr.totalSteps)}: ` : '';
+        const modelBox = lr.activeModel
+          ? `<div class="live-run-model">
+               <span>🤖 <strong>Aktif LLM Çağrısı:</strong> <code>${esc(lr.activeModel)}</code></span>
+               <span>• Süre: <strong>${esc(lr.agyElapsedSec || 0)} sn</strong></span>
+               <span>• Hedef: ${esc(lr.activeTarget || '—')}</span>
+             </div>`
+          : '';
+        box.innerHTML = `
+          <div class="live-run-head">
+            <div class="live-run-title">
+              <span class="live-dot busy"></span>
+              <span>ÇALIŞIYOR</span>
+              ${modeBadge}
+              ${pidBadge}
+              <span class="badge badge-blue">⏱ ${fmtSec(liveSec)}</span>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn-sm" onclick="jumpToLogTab('canliCikti')">📄 canli-cikti.log</button>
+              <button class="btn-sm" onclick="jumpToLogTab('izleyici')">📜 izleyici.log</button>
+              <button class="btn-sm danger" onclick="stopActiveRun(this)">⏹ İşlemi Durdur</button>
+            </div>
+          </div>
+          <div class="live-run-progress">
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:5px;">
+              <strong>${stepLbl}${esc(lr.stageTitle || 'İşleniyor...')}</strong>
+              <span><strong>%${pct}</strong></span>
+            </div>
+            <div class="live-run-track"><div class="live-run-fill" style="width:${pct}%;"></div></div>
+            ${lr.stageDetail ? `<div style="font-size:12px; color:var(--muted); margin-top:5px;">${esc(lr.stageDetail)}</div>` : ''}
+          </div>
+          ${modelBox}
+          ${evHtml}
+        `;
+      } else {
+        const badgeMap = {
+          completed: ['badge-green', '✅ Tamamlandı'],
+          failed: ['badge-red', '❌ Başarısız'],
+          interrupted: ['badge-red', '⚠️ Kesildi'],
+          stopped: ['badge-yellow', '⏹ Durduruldu'],
+          paused: ['badge-yellow', '⏸ Duraklatıldı'],
+        };
+        const [bCls, bTxt] = badgeMap[state] || ['badge-muted', state];
+        const endTime = lr.finishedAt ? String(lr.finishedAt).slice(11, 19) : (lr.updatedAt ? String(lr.updatedAt).slice(11, 19) : '—');
+        const logLinkTab = (state === 'failed' || state === 'interrupted') ? 'canliHata' : 'izleyici';
+        box.innerHTML = `
+          <div class="live-run-head">
+            <div class="live-run-title">
+              <span class="badge ${bCls}">${bTxt}</span>
+              ${modeBadge}
+              <span style="font-size:12px; color:var(--muted); font-weight:400;">Süre: <strong>${esc(lr.durationSec ?? liveSec)} sn</strong> • Bitiş: ${esc(endTime)}</span>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn-sm" onclick="jumpToLogTab('${logLinkTab}')">📜 Loga Git</button>
+              <button class="btn-sm" onclick="jumpToLogTab('canliCikti')">📄 LLM Çıktısı</button>
+            </div>
+          </div>
+          <div style="font-size:12.5px; margin-top:7px;">${esc(lr.summary || lr.stageDetail || lr.stageTitle || 'Tamamlandı.')}</div>
+          ${evHtml}
+        `;
+      }
     }
 
     let currentModalConv = null;
@@ -1401,7 +1574,12 @@
       }
     }
 
-    async function runAction(action) {
+    async function runAction(action, btnEl = null) {
+      const prevText = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '⏳ Başlatılıyor...';
+      }
       try {
         const res = await fetch('/api/action', {
           method: 'POST',
@@ -1409,11 +1587,27 @@
           body: JSON.stringify({ action })
         });
         const data = await res.json();
+        if (!data.ok) {
+          logPanelEvent('HATA', `${action}: ${data.message || 'Başarısız'}`);
+        }
         showToast(data.message || 'Tamamlandı', !data.ok);
-        setTimeout(() => fetchStatus(action === 'refresh_tasks'), 500);
+        await fetchStatus(action === 'refresh_tasks');
       } catch (e) {
+        logPanelEvent('HATA', `${action}: ${e}`);
         showToast('İstek gönderilemedi: ' + e, true);
+      } finally {
+        if (btnEl) {
+          btnEl.textContent = prevText;
+          btnEl.disabled = false;
+        }
+        if (lastData) {
+          renderLiveRunBanner(lastData);
+        }
       }
+    }
+
+    async function stopActiveRun(btnEl = null) {
+      await postJson('/api/action', { action: 'stop_active_run' }, btnEl, '⏳ Durduruluyor...');
     }
 
     async function postJson(url, payload, btnEl = null, busyText = '⏳ İşleniyor...') {
@@ -1440,6 +1634,9 @@
         if (btnEl) {
           btnEl.textContent = prevText;
           btnEl.disabled = false;
+        }
+        if (lastData) {
+          renderLiveRunBanner(lastData);
         }
       }
     }
@@ -2039,19 +2236,33 @@
     fetchStatus(true);
     refreshPhase5Metrics(true);
     refreshReviewQueue();
-    setInterval(() => {
-      if (document.getElementById('autoRefresh').checked) {
-        fetchStatus(false);
+    let pollInFlight = false;
+    let lastPollAt = 0;
+    setInterval(async () => {
+      if (!document.getElementById('autoRefresh').checked || pollInFlight) return;
+      const lrState = String(lastData?.liveRun?.state || '').toLowerCase();
+      const minGap = (lrState === 'running' || lrState === 'starting') ? 1400 : 2800;
+      if (Date.now() - lastPollAt < minGap) return;
+      pollInFlight = true;
+      lastPollAt = Date.now();
+      try {
+        await fetchStatus(false);
         refreshPhase5Metrics(false);
         if (Date.now() - lastReviewRefreshAt > 9000) {
           lastReviewRefreshAt = Date.now();
           refreshReviewQueue();
         }
+      } finally {
+        pollInFlight = false;
       }
-    }, 3000);
+    }, 500);
     setInterval(() => {
       if (lastData && lastData.quota && lastData.quota.paused) {
         renderQuotaCard(lastData.quota);
+      }
+      const lrState = String(lastData?.liveRun?.state || '').toLowerCase();
+      if (lrState === 'running' || lrState === 'starting') {
+        renderLiveRunBanner(lastData);
       }
     }, 1000);
   </script>

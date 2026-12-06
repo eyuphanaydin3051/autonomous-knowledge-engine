@@ -48,6 +48,7 @@ $SessionsFile      = Join-Path $ScriptDir "oturumlar.json"
 $TriageLogFile     = Join-Path $ScriptDir "triyaj-kayitlari.json"
 $GeminiPauseFile   = Join-Path $ScriptDir ".gemini-quota-pause.json"
 $AuditRetryFile    = Join-Path $ScriptDir "tekrar-denetim-kuyrugu.json"
+$LiveStateFile     = Join-Path $ScriptDir "canli-durum.json"
 
 $AgyExe        = $Cfg.Paths.AgyExe
 $MarkItDownExe = $Cfg.Paths.MarkItDownExe
@@ -82,6 +83,14 @@ $script:PauseLogged           = $false
 $script:ActiveStagingDir      = ""
 $script:CurrentTelemetrySkill = ""
 $script:CurrentFallbackUsed   = $false
+$script:LiveRunStartedIso     = (Get-Date).ToString("o")
+$script:LiveRunStopwatch      = [System.Diagnostics.Stopwatch]::StartNew()
+$script:LiveRecentEvents      = New-Object System.Collections.Generic.List[string]
+$script:LiveSummary           = ""
+$script:CurStep               = 0
+$script:CurTotal              = 0
+$script:CurPct                = 0
+$script:RunFailed             = $false
 
 $Courses = @()
 if ($Ws.courses) { $Courses = @($Ws.courses | ForEach-Object { [string]$_ }) }
@@ -121,6 +130,76 @@ function Write-Log([string]$Msg) {
     }
     $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     Add-Content -Path $LogFile -Value "[$ts] [$Mode $Course] $Msg" -Encoding UTF8
+}
+
+function Update-LiveRunState(
+    [string]$State = "running",
+    [int]$Step = 0,
+    [int]$TotalSteps = 0,
+    [int]$Percent = 0,
+    [string]$StageTitle = "",
+    [string]$StageDetail = "",
+    [string]$ActiveModel = "",
+    [string]$ActiveTarget = "",
+    [int]$AgyPid = 0,
+    [int]$AgyElapsedSec = 0,
+    [string]$Summary = "",
+    [string]$EventLine = ""
+) {
+    if ($NoExecute -or $DryRun) { return }
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($EventLine)) {
+            $hms = Get-Date -Format "HH:mm:ss"
+            $script:LiveRecentEvents.Add("[$hms] $EventLine")
+            while ($script:LiveRecentEvents.Count -gt 8) {
+                $script:LiveRecentEvents.RemoveAt(0)
+            }
+        }
+        $nowIso = (Get-Date).ToString("o")
+        $finishedAt = if ($State -in @("completed", "failed", "paused", "stopped")) { $nowIso } else { $null }
+        $durSec = [int][Math]::Round($script:LiveRunStopwatch.Elapsed.TotalSeconds)
+        $payload = [ordered]@{
+            state         = $State
+            pid           = $PID
+            mode          = $Mode
+            course        = $Course
+            startedAt     = $script:LiveRunStartedIso
+            updatedAt     = $nowIso
+            finishedAt    = $finishedAt
+            durationSec   = $durSec
+            step          = $Step
+            totalSteps    = $TotalSteps
+            percent       = $Percent
+            stageTitle    = $StageTitle
+            stageDetail   = $StageDetail
+            activeModel   = $ActiveModel
+            activeTarget  = $ActiveTarget
+            agyPid        = $AgyPid
+            agyElapsedSec = $AgyElapsedSec
+            summary       = $Summary
+            recentEvents  = @($script:LiveRecentEvents)
+        }
+        $tmpFile = "$LiveStateFile.tmp"
+        $json = $payload | ConvertTo-Json -Depth 4
+        Set-Content -Path $tmpFile -Value $json -Encoding UTF8
+        Move-Item -LiteralPath $tmpFile -Destination $LiveStateFile -Force
+    } catch { }
+}
+
+function Write-Stage([int]$Step, [int]$TotalSteps, [int]$Percent, [string]$Title, [string]$Detail = "") {
+    $script:CurStep  = $Step
+    $script:CurTotal = $TotalSteps
+    $script:CurPct   = $Percent
+    $logSuffix = if ($Detail) { " - $Detail" } else { "" }
+    Write-Log "[ASAMA $Step/$TotalSteps] $Title$logSuffix"
+    $evLine = if ($Detail) { "${Title}: $Detail" } else { $Title }
+    Update-LiveRunState -State "running" -Step $Step -TotalSteps $TotalSteps -Percent $Percent -StageTitle $Title -StageDetail $Detail -EventLine $evLine
+    if ($script:LockAcquired -and (Test-Path -LiteralPath $LockFile)) {
+        try {
+            $lockPayload = "PID=$PID|Mode=$Mode|Started=$($script:LiveRunStartedIso)|Stage=$Step/$TotalSteps $Title"
+            Set-Content -Path $LockFile -Value $lockPayload -Encoding UTF8
+        } catch { }
+    }
 }
 
 if (-not [string]::IsNullOrWhiteSpace($Course) -and ($Courses -notcontains $Course)) {
@@ -485,7 +564,20 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         $proc = [System.Diagnostics.Process]::Start($psi)
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
+        $maxMs = $TimeoutMinutes * 60 * 1000
+        $lastBeatLogSec = 0
+        while (-not $proc.WaitForExit(2000)) {
+            $elMs = $agyTimer.ElapsedMilliseconds
+            $elSec = [int][Math]::Floor($elMs / 1000)
+            Update-LiveRunState -State "running" -Step $script:CurStep -TotalSteps $script:CurTotal -Percent $script:CurPct -StageTitle "LLM Modeli Çalışıyor ($Model)" -StageDetail "Hedef: $TargetDesc (Deneme $attempt)" -ActiveModel $Model -ActiveTarget $TargetDesc -AgyPid $proc.Id -AgyElapsedSec $elSec
+            if (($elSec - $lastBeatLogSec) -ge 15) {
+                $lastBeatLogSec = $elSec
+                $hbTs = Get-Date -Format "HH:mm:ss"
+                Add-Content -Path $LiveLogFile -Value "[$hbTs] [CANLI] Model calisiyor ($Model) | Gecen sure: ${elSec} sn | Hedef: $TargetDesc" -Encoding UTF8
+            }
+            if ($elMs -ge $maxMs) { break }
+        }
+        $finished = $proc.HasExited
         if (-not $finished) {
             Write-Log "[ZAMAN_ASIMI] agy ($TimeoutMinutes dk) suresini asti, sonlandiriliyor -> $TargetDesc"
             try { & taskkill /PID $($proc.Id) /T /F 2>&1 | Out-Null } catch { }
@@ -527,8 +619,10 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
             Write-Log "[OTURUM] ID: $convId | Komut: agy --conversation $convId | Hedef: $TargetDesc"
         }
 
-        Write-Log "agy tamamlandi (ExitCode: $code) | Hedef: $TargetDesc"
+        $agyElapsed = [Math]::Round($agyTimer.Elapsed.TotalSeconds, 1)
+        Write-Log "agy tamamlandi (ExitCode: $code, Sure: ${agyElapsed}sn) | Hedef: $TargetDesc"
         if ($code -eq 0) {
+            Update-LiveRunState -State "running" -Step $script:CurStep -TotalSteps $script:CurTotal -Percent $script:CurPct -StageTitle "Model Yanıtı Alındı ($Model)" -StageDetail "Tamamlandı: $TargetDesc (${agyElapsed} sn)" -ActiveModel "" -ActiveTarget "" -AgyPid 0 -AgyElapsedSec 0 -EventLine "Model tamamlandı ($Model, ${agyElapsed} sn): $TargetDesc"
             $agyTimer.Stop()
             Write-AkeTelemetry -Config $Cfg -Course $Course -Skill $telemetrySkill -Model $Model -FallbackUsed ([bool]$script:CurrentFallbackUsed) -DurationSec $agyTimer.Elapsed.TotalSeconds -PdfRetries 0 -Status "success" -Target $TargetDesc
             return $true
@@ -538,6 +632,20 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         if (Test-Path -LiteralPath $errLogFile) {
             try { $errText = Get-Content -LiteralPath $errLogFile -Raw -Encoding UTF8 } catch { }
         }
+        $shortErr = ""
+        if (-not [string]::IsNullOrWhiteSpace($errText)) {
+            if ($errText -match '"short_error"\s*:\s*"([^"]+)"') {
+                $shortErr = $matches[1]
+            } else {
+                $firstLine = ($errText -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+                if ($firstLine) { $shortErr = $firstLine.Trim() }
+            }
+            if ($shortErr.Length -gt 180) { $shortErr = $shortErr.Substring(0, 180) + "..." }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($shortErr)) {
+            Write-Log "[AGY_HATA_DETAY] ExitCode: $code | Model: $Model | $shortErr"
+        }
+        Update-LiveRunState -State "running" -Step $script:CurStep -TotalSteps $script:CurTotal -Percent $script:CurPct -StageTitle "Model Başarısız ($Model)" -StageDetail $(if ($shortErr) { $shortErr } else { "ExitCode: $code" }) -ActiveModel "" -ActiveTarget "" -AgyPid 0 -AgyElapsedSec 0 -EventLine "Model başarısız ($Model, ExitCode=$code)"
         if (($attempt -eq 1) -and ($errText -match "(?i)(empty conversation id|failed to start conversation)")) {
             Write-Log "[GECICI_CLI_HATASI] Backend bos oturum ID dondurdu; 8sn beklenip ayni model tekrar deneniyor -> $TargetDesc"
             $resumeId = $null
@@ -1840,6 +1948,8 @@ function Run-DailyAudit {
     $recentFiles = @()
     $mechIssues  = @()
 
+    Write-Stage 2 5 25 "Mekanik Ön Tarama" "$($Courses.Count) ders klasörü son 24 saat ve LaTeX/MD kuralları için taranıyor..."
+
     foreach ($c in $Courses) {
         foreach ($sub in @("01_Konu_Anlatimlari", "02_Odev_Cozumleri", "03_LaTeX_Kaynaklari")) {
             $dir = Join-Path $RootDir "$c\$sub"
@@ -1954,6 +2064,10 @@ function Run-DailyAudit {
         }
     }
 
+    Write-Log "[DENETIM_TARAMA_OZETI] Son 24s dosya: $($recentFiles.Count) | Mekanik sorun: $($mechIssues.Count) | Denetlenmemis diyagram: $($unauditedDiagramFiles.Count)"
+
+    Write-Stage 3 5 45 "Proje Raporu Denetimi" "Profil rapor denetim kancası kontrol ediliyor..."
+
     # Profile-specific project report audit hook (Section A)
     $reportAuditTargets = @()
     $projReportAuditPath = ""
@@ -1968,6 +2082,9 @@ function Run-DailyAudit {
             Write-Log "[HOOK_UYARI] Invoke-ProfileReportAudit hatasi: $($_.Exception.Message)"
         }
     }
+    if ($reportAuditTargets.Count -eq 0) {
+        Write-Log "[DENETIM_RAPOR] Son 24 saatte yeni proje raporu hedefi yok, atlandi."
+    }
 
     $nonReportRecentFiles = @($recentFiles | Where-Object { $reportAuditTargets -notcontains $_ })
     $unauditedDiagramFiles = @($unauditedDiagramFiles | Where-Object { $reportAuditTargets -notcontains $_ })
@@ -1975,8 +2092,16 @@ function Run-DailyAudit {
     if (($recentFiles.Count -eq 0) -and ($mechIssues.Count -eq 0) -and ($unauditedDiagramFiles.Count -eq 0) -and ($reportAuditTargets.Count -eq 0)) {
         if (Test-PauseRequested) { return }
         Write-Log "Son 24 saatte yeni dosya, mekanik sorun ve denetlenmemis diyagram/rapor dosyasi bulunamadi, gece denetimi atlandi; yalnizca ozet PDF uretilecek."
+        Write-Stage 5 5 85 "Günlük Özet PDF Üretimi" "Son 24 saatte sorun yok; kısa Günlük Özet PDF derleniyor ($dateTag)..."
         $quietPrompt = "Son 24 saatte ($dateTag) yeni dokuman uretilmedi. '$SkillLatexPath' kurallarina uygun (\usepackage{lmodern}, \usepackage{hyperref}, \begin{document} sonrasi \sffamily) kisa bir Gunluk Ozet .tex dosyasini $summaryTex yoluna yaz, $ScriptDir icinde pdflatex ile 2 kez derleyip PDF olustur, olusan PDF'i '$summaryPdf' yoluna tasi ve $ScriptDir icindeki gecici .aux/.log/.out/.toc/.tex dosyalarini sil."
-        [void](Invoke-HydrogenStandardAgy $quietPrompt "Gunluk Ozet PDF ($dateTag)" 20)
+        $sumOk = Invoke-HydrogenStandardAgy $quietPrompt "Gunluk Ozet PDF ($dateTag)" 20
+        if ($sumOk -and (Test-Path -LiteralPath $summaryPdf)) {
+            $script:LiveSummary = "Gece denetimi tamamlandı: sorun bulunmadı, $summaryPdf üretildi."
+            Write-Log "[GUNLUK_OZET_HAZIR] $summaryPdf"
+        } else {
+            $script:LiveSummary = "Gece denetimi taraması bitti ancak Günlük Özet PDF üretilemedi (model/kota hatası)."
+            Write-Log "[GUNLUK_OZET_HATA] Gunluk Ozet PDF uretilemedi ($summaryPdf)."
+        }
         return
     }
 
@@ -1987,6 +2112,7 @@ function Run-DailyAudit {
 
     if (($allAuditTargets.Count -gt 0) -or ($mechIssues.Count -gt 0)) {
         if (Test-PauseRequested) { return }
+        Write-Stage 4 5 65 "Konu/Ödev & Diyagram Denetimi" "$($allAuditTargets.Count) dosya ve $($mechIssues.Count) mekanik bulgu inceleniyor..."
         $recentText = if ($allAuditTargets.Count -gt 0) { ($allAuditTargets -join "`n- ") } else { "(Yok)" }
         $diagText   = if ($unauditedDiagramFiles.Count -gt 0) { ($unauditedDiagramFiles -join "`n- ") } else { "(Yeni veya guncellenmis denetlenmemis diyagram dosyasi yok)" }
         $mechText   = if ($mechIssues.Count -gt 0) { ($mechIssues -join "`n- ") } else { "Mekanik on taramada sorun tespit edilmedi (diyagram/graf ve icerik denetimi yapilacak)." }
@@ -2094,7 +2220,8 @@ $compileStepText
    - $ScriptDir icinde pdflatex ile art arda 2 kez derle, olusan PDF dosyasini '$summaryPdf' yoluna tasi ve $ScriptDir icindeki gecici .aux, .log, .out, .toc ve .tex dosyalarini temizle.
 "@
 
-    [void](Invoke-HydrogenStandardAgy $summaryPrompt "Gece PDF Derleme + Gunluk Ozet ($dateTag)" 25)
+    Write-Stage 5 5 85 "Günlük Özet PDF Derleme" "Denetim sonuçları ve Günlük Özet PDF ($dateTag) derleniyor..."
+    $sumOk = Invoke-HydrogenStandardAgy $summaryPrompt "Gece PDF Derleme + Gunluk Ozet ($dateTag)" 25
 
     if ($auditOk -and ((-not $needsRevision) -or $fixApplied)) {
         foreach ($tf in $diagramScanFiles) {
@@ -2103,6 +2230,13 @@ $compileStepText
             }
         }
         $diagramState | ConvertTo-Json -Depth 3 | Set-Content -Path $neonDiagramStateFile -Encoding UTF8
+    }
+    if ($sumOk -and (Test-Path -LiteralPath $summaryPdf)) {
+        $script:LiveSummary = "Gece denetimi tamamlandı ($($allAuditTargets.Count) hedef, $($mechIssues.Count) bulgu): $summaryPdf üretildi."
+        Write-Log "[GUNLUK_OZET_HAZIR] $summaryPdf"
+    } else {
+        $script:LiveSummary = "Gece denetimi tamamlandı ($($allAuditTargets.Count) hedef, $($mechIssues.Count) bulgu) ancak Günlük Özet PDF üretilemedi."
+        Write-Log "[GUNLUK_OZET_HATA] Gunluk Ozet PDF uretilemedi ($summaryPdf)."
     }
 }
 
@@ -2526,8 +2660,24 @@ try {
         exit 0
     }
 
+    if (-not (Ensure-TurnLock)) {
+        Update-LiveRunState -State "running" -Summary "Başka bir izleyici turu zaten çalışıyor."
+        exit 0
+    }
+    $script:PauseSkipped = $false
+    $courseSuffix = if ($Course) { " | Ders: $Course" } else { "" }
+    Write-Log "[TUR_BASLADI] Mod: $Mode$courseSuffix | PID: $PID"
+
+    if (Test-PauseRequested) {
+        $script:PauseSkipped = $true
+        Write-Log "[DURAKLATILDI] Guvenli duraklatma (.pause.lock) aktif oldugu icin $Mode turu baslatilmadi."
+        $script:LiveSummary = "Güvenli duraklatma (.pause.lock) aktif olduğu için $Mode çalıştırılmadı."
+        Update-LiveRunState -State "paused" -Percent 100 -StageTitle "Duraklatıldı" -StageDetail "Güvenli duraklatma (.pause.lock) aktif" -Summary $script:LiveSummary -EventLine "Duraklatma kilidi nedeniyle atlandı"
+        exit 0
+    }
+
     if ($Mode -eq "NightPipeline") {
-        if (-not (Ensure-TurnLock)) { exit 0 }
+        Write-Stage 1 6 10 "Klasör & Kuyruk Senkronizasyonu" "Ham materyal klasörleri ve öncelik kuyruğu güncelleniyor..."
         Sync-RawMaterialFolders
         [void](Update-PriorityQueue $WindowMinutes)
         Write-Log "[NIGHT_PIPELINE_BASLADI] Tekil sirali gece hatti baslatiliyor."
@@ -2535,19 +2685,23 @@ try {
         $maxNight = 10
         $doneTriage = 0
         if (-not (Test-PauseRequested)) {
+            Write-Stage 2 6 22 "Dağınık Dosya & Medya Triyajı" "Kökteki yeni medya ve dağınık belgeler tasnif ediliyor..."
             $doneTriage = Invoke-ScatteredAndMediaTriage 5
         }
         $doneNew = 0
         if (-not (Test-PauseRequested)) {
+            Write-Stage 3 6 38 "Yeni Ham Dosyalar" "Kuyruktaki yeni ders materyalleri ve ödevler işleniyor..."
             $doneNew = Process-NewFilesWithRules $WindowMinutes 10
         }
         $rem = [Math]::Max(0, $maxNight - $doneTriage - $doneNew)
+        $doneOldTopics = 0
+        $backlogDone = $false
         if (($rem -gt 0) -and (-not (Test-PauseRequested))) {
+            Write-Stage 4 6 52 "Bekleyen Konu & Proje Kuyruğu" "Kalan eski konu anlatımları ve proje adımları kontrol ediliyor..."
             $prefCourse = if ($Courses.Count -gt 0) { $Courses[0] } else { "" }
             $doneOldTopics = Run-OldTopicBatch $prefCourse $rem
             $rem = [Math]::Max(0, $rem - $doneOldTopics)
             if (($doneOldTopics -eq 0) -and ($rem -gt 0) -and (-not (Test-PauseRequested))) {
-                $backlogDone = $false
                 if (Get-Command Invoke-ProfileHeavySteps -ErrorAction SilentlyContinue) {
                     if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { $backlogDone = $true }
                 }
@@ -2566,6 +2720,7 @@ try {
                         })
                         if ($hwPending.Count -gt 0) {
                             [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
+                            $backlogDone = $true
                             break
                         }
                     }
@@ -2574,110 +2729,158 @@ try {
         }
 
         if (-not (Test-PauseRequested)) {
+            Write-Stage 5 6 70 "Gece Denetimi & Günlük Özet PDF" "Kalite denetimi ve günlük özet PDF süreci başlıyor..."
             Run-DailyAudit
             Send-AkeNotification -Config $Cfg -EventType "night_summary_completed" -Title "Gece Hattı Tamamlandı" -Message "NightPipeline ve günlük özet/denetim turu tamamlandı."
         } else {
             Write-Log "[NIGHT_PIPELINE_DURAKLATILDI] Guvenli duraklatma aktif; Run-DailyAudit atlaniyor."
+            $script:LiveSummary = "Gece Hattı güvenli duraklatma nedeniyle denetim öncesi durduruldu."
+        }
+        if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
+            $script:LiveSummary = "Gece Hattı (NightPipeline) tamamlandı: triyaj=$doneTriage, yeni=$doneNew, eskiKonu=$doneOldTopics."
         }
         Write-Log "[NIGHT_PIPELINE_TAMAMLANDI] Gece hatti tamamlandi."
         exit 0
     }
 
-    if (-not (Test-Path -LiteralPath $LockFile)) {
-        Sync-RawMaterialFolders
-    }
-    [void](Update-PriorityQueue $WindowMinutes)
-
     if ($Mode -eq "Organize") {
+        Write-Stage 1 3 25 "Klasör Senkronizasyonu" "Ham materyal klasörleri ve dosya yapısı doğrulanıyor..."
         Sync-RawMaterialFolders
-        if (-not (Test-PauseRequested)) {
-            [void](Invoke-ScatteredAndMediaTriage 10)
-        }
+        Write-Stage 2 3 55 "Dağınık Dosya & Medya Triyajı" "Kökteki ve dağınık konumlardaki dosyalar inceleniyor..."
+        $doneOrg = Invoke-ScatteredAndMediaTriage 10
+        Write-Stage 3 3 85 "Kuyruk Güncelleme" "Öncelik kuyruğu yenileniyor..."
+        [void](Update-PriorityQueue $WindowMinutes)
+        $script:LiveSummary = "Düzenleme (Organize) tamamlandı: $doneOrg dağınık/medya dosyası işlendi."
         exit 0
     }
 
     if ($Mode -eq "DailyAudit") {
-        if (-not (Test-PauseRequested)) {
-            [void](Invoke-ScatteredAndMediaTriage 5)
-            Run-DailyAudit
+        Write-Stage 1 5 10 "Klasör & Dağınık Dosya Triyajı" "Denetim öncesi ham materyaller ve kökteki dosyalar taranıyor..."
+        Sync-RawMaterialFolders
+        [void](Update-PriorityQueue $WindowMinutes)
+        $doneAuditTriage = Invoke-ScatteredAndMediaTriage 5
+        Run-DailyAudit
+        if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
+            $script:LiveSummary = "Gece denetimi (DailyAudit) tamamlandı (triyaj=$doneAuditTriage)."
         }
         exit 0
     }
 
     if ($Mode -eq "NewFileWatch") {
-        if (Test-PauseRequested) { exit 0 }
+        Write-Stage 1 4 15 "Klasör & Kuyruk Taraması" "Yeni materyaller için ders klasörleri ve öncelik kuyruğu taranıyor..."
+        Sync-RawMaterialFolders
+        [void](Update-PriorityQueue $WindowMinutes)
+        Write-Stage 2 4 35 "Dağınık Dosya Triyajı" "Yeni eklenen dağınık dosyalar kontrol ediliyor..."
         $maxWatch = 10
         $doneTriage = Invoke-ScatteredAndMediaTriage 3
-        if (Test-PauseRequested) { exit 0 }
-        $doneNew = Process-NewFilesWithRules $WindowMinutes ([Math]::Max(1, $maxWatch - $doneTriage))
+        $doneNew = 0
+        $doneOldTopics = 0
+        $didBacklog = $false
+        if (-not (Test-PauseRequested)) {
+            Write-Stage 3 4 60 "Yeni Ham Dosyalar" "Yeni tespit edilen ham dosyalar işleniyor..."
+            $doneNew = Process-NewFilesWithRules $WindowMinutes ([Math]::Max(1, $maxWatch - $doneTriage))
+        }
         $rem = $maxWatch - $doneTriage - $doneNew
         if (($rem -gt 0) -and (-not (Test-PauseRequested))) {
+            Write-Stage 4 4 80 "Bekleyen Konu & Ödev Kuyruğu" "Kalan eski konular ve bekleyen ödevler taranıyor..."
             $prefCourse = if ($Courses.Count -gt 0) { $Courses[0] } else { "" }
             $doneOldTopics = Run-OldTopicBatch $prefCourse $rem
             $rem = $rem - $doneOldTopics
             if (($doneOldTopics -eq 0) -and ($rem -gt 0) -and (-not (Test-PauseRequested))) {
                 if (Get-Command Invoke-ProfileHeavySteps -ErrorAction SilentlyContinue) {
-                    if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
+                    if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { $didBacklog = $true }
                 }
-                if ((-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
-                    if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
+                if ((-not $didBacklog) -and (-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
+                    if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { $didBacklog = $true }
                 }
-                $qSettings = Get-QueueSettings
-                foreach ($c in $Courses) {
-                    if (Test-PauseRequested) { break }
-                    $hwPending = @(Get-RawFiles $c | Where-Object {
-                        ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
-                        ($_.BaseName -match $HomeworkPattern) -and
-                        ($_.BaseName -notmatch $ProjectSkipPattern) -and
-                        (-not (Has-CompletedPdf $c $_.BaseName))
-                    })
-                    if ($hwPending.Count -gt 0) {
-                        [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
-                        exit 0
+                if (-not $didBacklog) {
+                    $qSettings = Get-QueueSettings
+                    foreach ($c in $Courses) {
+                        if (Test-PauseRequested) { break }
+                        $hwPending = @(Get-RawFiles $c | Where-Object {
+                            ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+                            ($_.BaseName -match $HomeworkPattern) -and
+                            ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                            (-not (Has-CompletedPdf $c $_.BaseName))
+                        })
+                        if ($hwPending.Count -gt 0) {
+                            [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
+                            $didBacklog = $true
+                            break
+                        }
                     }
                 }
             }
         }
+        $totalAct = $doneTriage + $doneNew + $doneOldTopics + $(if ($didBacklog) { 1 } else { 0 })
+        if ($totalAct -eq 0) {
+            $script:LiveSummary = "NewFileWatch taraması tamamlandı: işlenecek yeni veya bekleyen ham dosya bulunamadı."
+        } else {
+            $script:LiveSummary = "NewFileWatch tamamlandı: triyaj=$doneTriage, yeni=$doneNew, konu=$doneOldTopics."
+        }
         exit 0
     }
 
-    if ((-not (Test-PauseRequested)) -and ((Process-NewFilesWithRules 60 10) -gt 0)) {
+    Sync-RawMaterialFolders
+    [void](Update-PriorityQueue $WindowMinutes)
+
+    if ((Process-NewFilesWithRules 60 10) -gt 0) {
+        $script:LiveSummary = "$Mode turunda bekleyen yeni dosyalar işlendi."
         exit 0
     }
 
     if ($Mode -eq "CourseLoop") {
-        if ((-not $Course) -or (Test-PauseRequested)) { exit 0 }
-        [void](Run-OldTopicBatch $Course 2)
+        if (-not $Course) {
+            $script:LiveSummary = "CourseLoop için ders belirtilmedi."
+            exit 0
+        }
+        Write-Stage 1 2 50 "Ders Konu Kuyruğu ($Course)" "$Course dersindeki bekleyen konular işleniyor..."
+        $cntCourse = Run-OldTopicBatch $Course 2
+        $script:LiveSummary = "CourseLoop ($Course) tamamlandı: $cntCourse konu işlendi."
         exit 0
     }
 
     if ($Mode -eq "HomeworkLoop") {
-        if (Test-PauseRequested) { exit 0 }
+        Write-Stage 1 2 50 "Ödev & Proje Döngüsü" "Bekleyen ödev ve profil proje adımları kontrol ediliyor..."
+        $hwRan = $false
         if (Get-Command Invoke-ProfileHeavySteps -ErrorAction SilentlyContinue) {
-            if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
+            if ((Invoke-ProfileHeavySteps -Config $Cfg -Limit 1) -gt 0) { $hwRan = $true }
         }
-        if ((-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
-            if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { exit 0 }
+        if ((-not $hwRan) -and (-not (Test-PauseRequested)) -and (Get-Command Invoke-ProfileFastSteps -ErrorAction SilentlyContinue)) {
+            if ((Invoke-ProfileFastSteps -Config $Cfg -Limit 1) -gt 0) { $hwRan = $true }
         }
-        $qSettings = Get-QueueSettings
-        foreach ($c in $Courses) {
-            if (Test-PauseRequested) { break }
-            $hwPending = @(Get-RawFiles $c | Where-Object {
-                ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
-                ($_.BaseName -match $HomeworkPattern) -and
-                ($_.BaseName -notmatch $ProjectSkipPattern) -and
-                (-not (Has-CompletedPdf $c $_.BaseName))
-            })
-            if ($hwPending.Count -gt 0) {
-                [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
-                exit 0
+        if (-not $hwRan) {
+            $qSettings = Get-QueueSettings
+            foreach ($c in $Courses) {
+                if (Test-PauseRequested) { break }
+                $hwPending = @(Get-RawFiles $c | Where-Object {
+                    ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
+                    ($_.BaseName -match $HomeworkPattern) -and
+                    ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                    (-not (Has-CompletedPdf $c $_.BaseName))
+                })
+                if ($hwPending.Count -gt 0) {
+                    [void](Invoke-HomeworkTwoStage $c $hwPending[0] "Eski odev dosyasi")
+                    $hwRan = $true
+                    break
+                }
             }
         }
+        $script:LiveSummary = if ($hwRan) { "HomeworkLoop bir ödev/proje adımını tamamladı." } else { "HomeworkLoop tamamlandı: bekleyen ödev bulunamadı." }
         exit 0
     }
 }
+catch {
+    $script:RunFailed = $true
+    $script:LiveSummary = "Hata oluştu: $($_.Exception.Message)"
+    Write-Log "[KRITIK_HATA] $($_.Exception.Message)"
+    throw
+}
 finally {
     if ($script:LockAcquired) {
+        if (-not $script:PauseSkipped -and -not $script:RunFailed) {
+            Update-LiveRunState -State "running" -Step $script:CurStep -TotalSteps $script:CurTotal -Percent 95 -StageTitle "Kapanış & Harita Güncelleme" -StageDetail "FTS5 bilgi indeksi ve DOSYA_HARITASI.html güncelleniyor..."
+        }
         try { Sync-RawMaterialFolders } catch { }
         try { Sync-KnowledgeIndex } catch { }
         try { [void](Update-PriorityQueue $WindowMinutes) } catch { }
@@ -2687,6 +2890,15 @@ finally {
         } catch { }
         try { [void](Save-WorkspaceGitSnapshot $Cfg "Session" $Mode) } catch { }
         Release-Lock
+        if (-not $script:PauseSkipped) {
+            $finalState = if ($script:RunFailed) { "failed" } else { "completed" }
+            $finalTitle = if ($script:RunFailed) { "Hata ile Sonlandı" } else { "Tamamlandı" }
+            if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
+                $script:LiveSummary = "$Mode turu tamamlandı."
+            }
+            Update-LiveRunState -State $finalState -Step $script:CurTotal -TotalSteps $script:CurTotal -Percent 100 -StageTitle $finalTitle -StageDetail "" -Summary $script:LiveSummary -EventLine "Tur tamamlandı"
+            Write-Log "[TUR_TAMAMLANDI] Mod: $Mode | Sure: $([Math]::Round($script:LiveRunStopwatch.Elapsed.TotalSeconds, 1)) sn | Ozet: $script:LiveSummary"
+        }
     }
 }
 }

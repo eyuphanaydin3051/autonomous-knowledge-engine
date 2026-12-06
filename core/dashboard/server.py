@@ -45,6 +45,7 @@ LOG_PATH = SCRIPTS_DIR / "izleyici.log"
 OUT_LOG_PATH = SCRIPTS_DIR / "canli-cikti.log"
 ERR_LOG_PATH = SCRIPTS_DIR / "canli-hata.log"
 TELEGRAM_LOG_PATH = SCRIPTS_DIR / "telegram-bot.log"
+LIVE_STATE_PATH = SCRIPTS_DIR / "canli-durum.json"
 LOCK_PATH = SCRIPTS_DIR / ".running.lock"
 PAUSE_LOCK_PATH = SCRIPTS_DIR / ".pause.lock"
 QUOTA_PATH = SCRIPTS_DIR / ".gemini-quota-pause.json"
@@ -148,7 +149,7 @@ def _load_yaml_file(path: Path) -> Dict[str, Any]:
 
 def load_runtime_config(config_arg: Optional[str] = None) -> None:
     global HOST, PORT, TITLE, TASK_PREFIX, CONFIG_PATH, ROOT_DIR, SCRIPTS_DIR, MAP_HTML_PATH
-    global LOG_PATH, OUT_LOG_PATH, ERR_LOG_PATH, TELEGRAM_LOG_PATH, LOCK_PATH, PAUSE_LOCK_PATH, QUOTA_PATH
+    global LOG_PATH, OUT_LOG_PATH, ERR_LOG_PATH, TELEGRAM_LOG_PATH, LIVE_STATE_PATH, LOCK_PATH, PAUSE_LOCK_PATH, QUOTA_PATH
     global QUEUE_PATH, FILE_STATUSES_PATH, QUEUE_OVERRIDES_PATH, SESSIONS_PATH
     global COURSES, CUSTOM_PROJECT_PATTERNS, DELIVERABLE_SUBDIRS
 
@@ -186,6 +187,7 @@ def load_runtime_config(config_arg: Optional[str] = None) -> None:
     OUT_LOG_PATH = SCRIPTS_DIR / "canli-cikti.log"
     ERR_LOG_PATH = SCRIPTS_DIR / "canli-hata.log"
     TELEGRAM_LOG_PATH = SCRIPTS_DIR / "telegram-bot.log"
+    LIVE_STATE_PATH = SCRIPTS_DIR / "canli-durum.json"
     LOCK_PATH = SCRIPTS_DIR / ".running.lock"
     PAUSE_LOCK_PATH = SCRIPTS_DIR / ".pause.lock"
     QUOTA_PATH = SCRIPTS_DIR / ".gemini-quota-pause.json"
@@ -643,6 +645,67 @@ def _get_pending_files() -> List[Dict[str, Any]]:
     return pending
 
 
+def _get_live_run_status() -> Dict[str, Any]:
+    data = _read_json_safe(LIVE_STATE_PATH, None)
+    if not isinstance(data, dict):
+        return {
+            "state": "idle",
+            "pid": None,
+            "mode": None,
+            "course": "",
+            "startedAt": None,
+            "updatedAt": None,
+            "finishedAt": None,
+            "durationSec": 0,
+            "elapsedSec": 0,
+            "step": 0,
+            "totalSteps": 0,
+            "percent": 0,
+            "stageTitle": "",
+            "stageDetail": "",
+            "activeModel": "",
+            "activeTarget": "",
+            "agyPid": 0,
+            "agyElapsedSec": 0,
+            "summary": "",
+            "recentEvents": [],
+        }
+    out = dict(data)
+    state = str(out.get("state") or "idle").strip().lower()
+    raw_pid = out.get("pid")
+    try:
+        pid = int(raw_pid) if raw_pid else None
+    except Exception:
+        pid = None
+
+    started_at = str(out.get("startedAt") or "").strip()
+    elapsed_sec = int(out.get("durationSec") or 0)
+    age_from_start = None
+    if started_at:
+        try:
+            dt = datetime.fromisoformat(started_at)
+            now_dt = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
+            age_from_start = max(0, int((now_dt - dt).total_seconds()))
+        except Exception:
+            age_from_start = None
+
+    if state in ("running", "starting"):
+        if age_from_start is not None:
+            elapsed_sec = age_from_start
+        alive = _is_pid_alive(pid) if pid else False
+        if pid and not alive and not LOCK_PATH.exists() and (age_from_start is None or age_from_start > 2):
+            state = "interrupted"
+            out["state"] = "interrupted"
+            out["stageTitle"] = out.get("stageTitle") or "Beklenmedik Şekilde Kesildi"
+            if not out.get("summary"):
+                out["summary"] = "İşlem tamamlanmadan kapandı (canli-hata.log / izleyici.log kontrol edin)."
+    out["pid"] = pid
+    out["elapsedSec"] = elapsed_sec
+    if not isinstance(out.get("recentEvents"), list):
+        out["recentEvents"] = []
+    return out
+
+
 def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
     tasks_info = _get_tasks_cached(force=force_tasks)
     with _QUEUE_LOCK:
@@ -714,6 +777,7 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "desktop": desk_name,
         "interactiveDesktop": ok_desk,
         "lock": _get_lock_status(),
+        "liveRun": _get_live_run_status(),
         "agyProcesses": _get_agy_processes(),
         "quota": _get_quota_status(),
         "tasks": tasks_info["items"],
@@ -1035,12 +1099,17 @@ def _bring_hwnd_to_front(hwnd: int) -> None:
         pass
 
 
-def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> None:
-    cfg_path = CONFIG_PATH
-    if not cfg_path.is_file():
-        alt_cfg = ROOT_DIR / ".agent" / "config" / "config.yaml"
-        if alt_cfg.is_file():
-            cfg_path = alt_cfg
+def _resolve_runtime_cfg_path() -> Path:
+    if CONFIG_PATH.is_file():
+        return CONFIG_PATH
+    alt_cfg = ROOT_DIR / ".agent" / "config" / "config.yaml"
+    if alt_cfg.is_file():
+        return alt_cfg
+    return CONFIG_PATH
+
+
+def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> tuple:
+    cfg_path = _resolve_runtime_cfg_path()
     cmd = [
         "powershell",
         "-NoProfile",
@@ -1055,21 +1124,36 @@ def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> None:
     if "-ConfigPath" not in extra:
         cmd.extend(["-ConfigPath", str(cfg_path)])
     cmd.extend(extra)
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
-        subprocess, "DETACHED_PROCESS", 0x00000008
-    )
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     cwd = str(SCRIPTS_DIR) if SCRIPTS_DIR.exists() else str(CORE_ROOT)
+    out_fh = None
     err_fh = None
     try:
-        ERR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        OUT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        out_fh = open(OUT_LOG_PATH, "a", encoding="utf-8", errors="replace")
         err_fh = open(ERR_LOG_PATH, "a", encoding="utf-8", errors="replace")
-        subprocess.Popen(cmd, cwd=cwd, stderr=err_fh, creationflags=creation_flags)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=out_fh,
+            stderr=err_fh,
+            creationflags=creation_flags,
+        )
+    except Exception as exc:
+        return False, None, f"PowerShell başlatılamadı: {exc}"
     finally:
-        if err_fh is not None:
-            try:
-                err_fh.close()
-            except Exception:
-                pass
+        for fh in (out_fh, err_fh):
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+    time.sleep(0.25)
+    rc = proc.poll()
+    if rc is not None and rc != 0:
+        return False, proc.pid, f"PowerShell süreci erken kapandı (ExitCode={rc}). canli-hata.log kontrol edin."
+    return True, proc.pid, "OK"
 
 
 def _open_visible(path: Path) -> str:
@@ -1472,8 +1556,105 @@ def handle_action(action: str) -> Dict[str, Any]:
             "run_night_pipeline": "NightPipeline",
         }
         mode = mode_map[action]
-        _launch_ps_hidden(WATCHER_PS1, ["-ConfigPath", str(CONFIG_PATH), "-Mode", mode])
-        return {"ok": True, "message": f"{mode} modu arka planda başlatıldı."}
+        now_dt = datetime.now().astimezone()
+        now_iso = now_dt.isoformat()
+        hms = now_dt.strftime("%H:%M:%S")
+        init_state = {
+            "state": "starting",
+            "pid": None,
+            "mode": mode,
+            "course": "",
+            "startedAt": now_iso,
+            "updatedAt": now_iso,
+            "finishedAt": None,
+            "durationSec": 0,
+            "step": 0,
+            "totalSteps": 5 if mode == "DailyAudit" else (6 if mode == "NightPipeline" else (3 if mode == "Organize" else 4)),
+            "percent": 5,
+            "stageTitle": "Süreç Başlatılıyor",
+            "stageDetail": f"{mode} için PowerShell orkestratörü ayağa kaldırılıyor...",
+            "activeModel": "",
+            "activeTarget": "",
+            "agyPid": 0,
+            "agyElapsedSec": 0,
+            "summary": "",
+            "recentEvents": [f"[{hms}] Panelden {mode} tetiklendi"],
+        }
+        _write_json_safe(LIVE_STATE_PATH, init_state)
+        cfg_path = _resolve_runtime_cfg_path()
+        ok, pid, err_msg = _launch_ps_hidden(WATCHER_PS1, ["-ConfigPath", str(cfg_path), "-Mode", mode])
+        if not ok:
+            fail_state = dict(init_state)
+            fail_state["state"] = "failed"
+            fail_state["pid"] = pid
+            fail_state["finishedAt"] = datetime.now().astimezone().isoformat()
+            fail_state["stageTitle"] = "Başlatılamadı"
+            fail_state["stageDetail"] = err_msg
+            fail_state["summary"] = err_msg
+            _write_json_safe(LIVE_STATE_PATH, fail_state)
+            return {"ok": False, "pid": pid, "mode": mode, "message": err_msg}
+        cur_state = _read_json_safe(LIVE_STATE_PATH, init_state)
+        if isinstance(cur_state, dict) and cur_state.get("state") in ("starting", "running") and not cur_state.get("pid"):
+            cur_state["pid"] = pid
+            _write_json_safe(LIVE_STATE_PATH, cur_state)
+        return {
+            "ok": True,
+            "pid": pid,
+            "mode": mode,
+            "message": f"{mode} başlatıldı (PID: {pid}). Canlı ilerleme kartından aşamaları izleyebilirsiniz.",
+        }
+
+    if action == "stop_active_run":
+        lock = _get_lock_status()
+        live = _get_live_run_status()
+        cand_pids: List[int] = []
+        for p_val in (lock.get("pid"), live.get("pid"), live.get("agyPid")):
+            try:
+                p_int = int(p_val) if p_val else 0
+                if p_int > 0 and p_int not in cand_pids and _is_pid_alive(p_int):
+                    cand_pids.append(p_int)
+            except Exception:
+                pass
+        killed_pids: List[int] = []
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        for p_int in cand_pids:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(p_int), "/T", "/F"],
+                    capture_output=True,
+                    creationflags=creation_flags,
+                    timeout=8,
+                )
+                killed_pids.append(p_int)
+            except Exception:
+                pass
+        LOCK_PATH.unlink(missing_ok=True)
+        now_dt = datetime.now().astimezone()
+        now_iso = now_dt.isoformat()
+        hms = now_dt.strftime("%H:%M:%S")
+        stopped_state = dict(live) if isinstance(live, dict) else {}
+        events = list(stopped_state.get("recentEvents") or [])
+        events.append(f"[{hms}] İşlem panelden durduruldu (PID: {killed_pids or 'yok'})")
+        stopped_state.update({
+            "state": "stopped",
+            "updatedAt": now_iso,
+            "finishedAt": now_iso,
+            "stageTitle": "Kullanıcı Tarafından Durduruldu",
+            "stageDetail": "",
+            "activeModel": "",
+            "agyPid": 0,
+            "summary": f"İşlem panelden durduruldu (PID: {killed_pids or 'temizlendi'}).",
+            "recentEvents": events[-8:],
+        })
+        _write_json_safe(LIVE_STATE_PATH, stopped_state)
+        try:
+            LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as lf:
+                ts_log = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+                lf.write(f"[{ts_log}] [PANEL ] [PANEL_DURDURMA] Aktif islem kullanici tarafindan durduruldu (PID: {killed_pids})\n")
+        except Exception:
+            pass
+        return {"ok": True, "killed": killed_pids, "message": f"Aktif işlem durduruldu (PID: {killed_pids or 'kilit temizlendi'})."}
 
     if action == "toggle_pause":
         _code, res = set_pause_lock(None)
@@ -1495,8 +1676,11 @@ def handle_action(action: str) -> Dict[str, Any]:
         return res
 
     if action == "refresh_map":
-        _launch_ps_hidden(MAP_PS1, ["-ConfigPath", str(CONFIG_PATH)])
-        return {"ok": True, "message": "Dosya haritası yenileme arka planda başlatıldı."}
+        cfg_path = _resolve_runtime_cfg_path()
+        ok, pid, err_msg = _launch_ps_hidden(MAP_PS1, ["-ConfigPath", str(cfg_path)])
+        if not ok:
+            return {"ok": False, "message": err_msg}
+        return {"ok": True, "message": f"Dosya haritası yenileme arka planda başlatıldı (PID: {pid})."}
 
     if action == "open_map":
         if MAP_HTML_PATH.exists():
