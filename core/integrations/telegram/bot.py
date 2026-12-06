@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -333,6 +334,62 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+                return False
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _acquire_bot_lock(state_dir: Path) -> Optional[Path]:
+    """Ensure only one Telegram long-polling instance runs against this workspace."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = state_dir / ".telegram-bot.lock"
+    if lock_path.is_file():
+        try:
+            raw = lock_path.read_text(encoding="utf-8", errors="ignore").strip()
+            existing_pid = int(raw.split("|", 1)[0].replace("PID=", "").strip())
+            if _is_pid_alive(existing_pid) and existing_pid != os.getpid():
+                return None
+        except Exception:
+            pass
+    lock_path.write_text(f"PID={os.getpid()}", encoding="utf-8")
+    return lock_path
+
+
+def _attach_file_logger(state_dir: Path) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    log_path = state_dir / "telegram-bot.log"
+    root_logger = logging.getLogger()
+    for h in root_logger.handlers:
+        if isinstance(h, logging.FileHandler) and Path(getattr(h, "baseFilename", "")) == log_path:
+            return
+    fh = logging.FileHandler(log_path, encoding="utf-8")
+    fh.setLevel(logging.INFO)
+    fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    root_logger.addHandler(fh)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -364,15 +421,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         env_path=Path(args.env) if args.env else None,
         core_root=CORE_ROOT,
     )
-    poll_interval = float(runtime_cfg["telegram"]["poll_interval_sec"])
-    app = build_application(runtime_cfg)
-    logger.info(
-        "Starting AKE Telegram bot long-polling (poll_interval=%.1fs, dashboard=%s)",
-        poll_interval,
-        runtime_cfg["dashboard"]["base_url"],
-    )
-    app.run_polling(poll_interval=poll_interval, drop_pending_updates=False)
-    return 0
+    state_dir = Path(runtime_cfg["state_dir"]).resolve()
+    _attach_file_logger(state_dir)
+
+    lock_path = _acquire_bot_lock(state_dir)
+    if lock_path is None:
+        logger.info("Telegram bot is already running (active .telegram-bot.lock). Exiting cleanly.")
+        return 0
+
+    try:
+        poll_interval = float(runtime_cfg["telegram"]["poll_interval_sec"])
+        app = build_application(runtime_cfg)
+        logger.info(
+            "Starting AKE Telegram bot long-polling (pid=%d, poll_interval=%.1fs, dashboard=%s)",
+            os.getpid(),
+            poll_interval,
+            runtime_cfg["dashboard"]["base_url"],
+        )
+        app.run_polling(poll_interval=poll_interval, drop_pending_updates=False)
+        return 0
+    finally:
+        try:
+            if lock_path.is_file() and lock_path.read_text(encoding="utf-8", errors="ignore").strip() == f"PID={os.getpid()}":
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
