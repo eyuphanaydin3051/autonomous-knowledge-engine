@@ -1036,6 +1036,11 @@ def _bring_hwnd_to_front(hwnd: int) -> None:
 
 
 def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> None:
+    cfg_path = CONFIG_PATH
+    if not cfg_path.is_file():
+        alt_cfg = ROOT_DIR / ".agent" / "config" / "config.yaml"
+        if alt_cfg.is_file():
+            cfg_path = alt_cfg
     cmd = [
         "powershell",
         "-NoProfile",
@@ -1048,13 +1053,23 @@ def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> None:
     ]
     extra = list(args) if args else []
     if "-ConfigPath" not in extra:
-        cmd.extend(["-ConfigPath", str(CONFIG_PATH)])
+        cmd.extend(["-ConfigPath", str(cfg_path)])
     cmd.extend(extra)
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
         subprocess, "DETACHED_PROCESS", 0x00000008
     )
     cwd = str(SCRIPTS_DIR) if SCRIPTS_DIR.exists() else str(CORE_ROOT)
-    subprocess.Popen(cmd, cwd=cwd, creationflags=creation_flags)
+    err_fh = None
+    try:
+        ERR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        err_fh = open(ERR_LOG_PATH, "a", encoding="utf-8", errors="replace")
+        subprocess.Popen(cmd, cwd=cwd, stderr=err_fh, creationflags=creation_flags)
+    finally:
+        if err_fh is not None:
+            try:
+                err_fh.close()
+            except Exception:
+                pass
 
 
 def _open_visible(path: Path) -> str:
