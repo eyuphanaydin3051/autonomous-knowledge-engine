@@ -44,6 +44,7 @@ MAP_HTML_PATH = ROOT_DIR / "DOSYA_HARITASI.html"
 LOG_PATH = SCRIPTS_DIR / "izleyici.log"
 OUT_LOG_PATH = SCRIPTS_DIR / "canli-cikti.log"
 ERR_LOG_PATH = SCRIPTS_DIR / "canli-hata.log"
+TELEGRAM_LOG_PATH = SCRIPTS_DIR / "telegram-bot.log"
 LOCK_PATH = SCRIPTS_DIR / ".running.lock"
 PAUSE_LOCK_PATH = SCRIPTS_DIR / ".pause.lock"
 QUOTA_PATH = SCRIPTS_DIR / ".gemini-quota-pause.json"
@@ -63,7 +64,7 @@ DELIVERABLE_SUBDIRS: List[str] = ["01_Teslim", "deliverables"]
 
 _TASK_CACHE_LOCK = threading.Lock()
 _TASK_CACHE: Dict[str, Any] = {"updatedAt": 0.0, "items": [], "error": None}
-_TASK_CACHE_TTL = 15.0
+_TASK_CACHE_TTL = 6.0
 
 _PANEL_LOGS_LOCK = threading.Lock()
 _QUEUE_LOCK = threading.Lock()
@@ -147,7 +148,7 @@ def _load_yaml_file(path: Path) -> Dict[str, Any]:
 
 def load_runtime_config(config_arg: Optional[str] = None) -> None:
     global HOST, PORT, TITLE, TASK_PREFIX, CONFIG_PATH, ROOT_DIR, SCRIPTS_DIR, MAP_HTML_PATH
-    global LOG_PATH, OUT_LOG_PATH, ERR_LOG_PATH, LOCK_PATH, PAUSE_LOCK_PATH, QUOTA_PATH
+    global LOG_PATH, OUT_LOG_PATH, ERR_LOG_PATH, TELEGRAM_LOG_PATH, LOCK_PATH, PAUSE_LOCK_PATH, QUOTA_PATH
     global QUEUE_PATH, FILE_STATUSES_PATH, QUEUE_OVERRIDES_PATH, SESSIONS_PATH
     global COURSES, CUSTOM_PROJECT_PATTERNS, DELIVERABLE_SUBDIRS
 
@@ -184,6 +185,7 @@ def load_runtime_config(config_arg: Optional[str] = None) -> None:
     LOG_PATH = SCRIPTS_DIR / "izleyici.log"
     OUT_LOG_PATH = SCRIPTS_DIR / "canli-cikti.log"
     ERR_LOG_PATH = SCRIPTS_DIR / "canli-hata.log"
+    TELEGRAM_LOG_PATH = SCRIPTS_DIR / "telegram-bot.log"
     LOCK_PATH = SCRIPTS_DIR / ".running.lock"
     PAUSE_LOCK_PATH = SCRIPTS_DIR / ".pause.lock"
     QUOTA_PATH = SCRIPTS_DIR / ".gemini-quota-pause.json"
@@ -685,6 +687,24 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
     deadlines_list = deadlines_info.get("deadlines", []) if isinstance(deadlines_info, dict) else []
     urgent_deadlines = [d for d in deadlines_list if d.get("urgent")]
 
+    kb_path = ROOT_DIR / ".agent" / "knowledge.db"
+    kb_info = {
+        "exists": kb_path.is_file(),
+        "sizeKB": round(kb_path.stat().st_size / 1024, 1) if kb_path.is_file() else 0,
+        "updatedAt": datetime.fromtimestamp(kb_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S") if kb_path.is_file() else "",
+    }
+
+    def _log_mtime(p: Path) -> str:
+        try:
+            return datetime.fromtimestamp(p.stat().st_mtime).strftime("%H:%M:%S") if p.is_file() else ""
+        except Exception:
+            return ""
+
+    iz_lines = _tail_lines(LOG_PATH, 120)
+    out_lines = _tail_lines(OUT_LOG_PATH, 80)
+    err_lines = _tail_lines(ERR_LOG_PATH, 80)
+    tg_lines = _tail_lines(TELEGRAM_LOG_PATH, 80)
+
     return {
         "title": TITLE,
         "taskPrefix": TASK_PREFIX,
@@ -709,13 +729,22 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "verifications": verifications,
         "deadlines": deadlines_list,
         "urgentDeadlinesCount": len(urgent_deadlines),
-        "telegramStatus": phase6_api.get_telegram_status(CONFIG_PATH),
+        "knowledgeDb": kb_info,
+        "telegramStatus": phase6_api.get_telegram_status(CONFIG_PATH, SCRIPTS_DIR),
         "sessions": recent_sessions,
         "logs": {
-            "izleyici": _tail_lines(LOG_PATH, 80),
-            "canliCikti": _tail_lines(OUT_LOG_PATH, 25),
-            "canliHata": _tail_lines(ERR_LOG_PATH, 25),
+            "izleyici": iz_lines,
+            "canliCikti": out_lines,
+            "canliHata": err_lines,
+            "telegramBot": tg_lines,
             "panel": panel_lines,
+        },
+        "logMeta": {
+            "izleyici": {"count": len(iz_lines), "updatedAt": _log_mtime(LOG_PATH)},
+            "canliCikti": {"count": len(out_lines), "updatedAt": _log_mtime(OUT_LOG_PATH)},
+            "canliHata": {"count": len(err_lines), "updatedAt": _log_mtime(ERR_LOG_PATH)},
+            "telegramBot": {"count": len(tg_lines), "updatedAt": _log_mtime(TELEGRAM_LOG_PATH)},
+            "panel": {"count": len(panel_lines), "updatedAt": datetime.now().strftime("%H:%M:%S") if panel_lines else ""},
         },
         "mapLastUpdated": map_mtime,
     }

@@ -124,8 +124,8 @@
 
     .cards {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
       margin-bottom: 16px;
     }
     .card {
@@ -133,54 +133,97 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 14px 16px;
+      min-width: 0;
+      overflow-wrap: anywhere;
       box-shadow: 0 1px 3px rgba(31,35,40,.04);
+      display: flex;
+      flex-direction: column;
     }
-    .card-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .04em; }
-    .card-val { font-size: 20px; font-weight: 600; margin-bottom: 4px; color: var(--text); }
-    .card-sub { font-size: 12px; color: var(--muted); }
-    .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-    .btn-sm { padding: 4px 8px; font-size: 11.5px; border-radius: 6px; }
+    .card-label { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
+    .card-val { font-size: 19px; font-weight: 600; margin-bottom: 4px; color: var(--text); word-break: break-word; }
+    .card-sub { font-size: 12px; color: var(--muted); line-height: 1.4; word-break: break-word; }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 10px; }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; white-space: nowrap; }
     .queue-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+
+    .live-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+      padding: 9px 14px;
+      margin-bottom: 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 12px;
+      box-shadow: 0 1px 2px rgba(31,35,40,.03);
+    }
+    .live-pill { display: inline-flex; align-items: center; gap: 6px; color: var(--text); white-space: nowrap; }
+    .live-dot {
+      width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0;
+      background: var(--muted);
+    }
+    .live-dot.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(26,127,55,.18); animation: akePulse 2.2s infinite; }
+    .live-dot.busy { background: var(--blue); box-shadow: 0 0 0 3px rgba(9,105,218,.2); animation: akePulse 1.3s infinite; }
+    .live-dot.warn { background: var(--yellow); }
+    .live-dot.err { background: var(--red); }
+    @keyframes akePulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .55; transform: scale(.86); }
+    }
+    .live-sep { color: var(--border); user-select: none; }
 
     .grid-2 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
-      gap: 14px;
-      margin-bottom: 14px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+      align-items: start;
+    }
+    .grid-2 > * { min-width: 0; }
+    @media (max-width: 1120px) {
+      .grid-2 { grid-template-columns: 1fr; }
     }
     .panel {
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow: hidden;
+      min-width: 0;
       box-shadow: 0 1px 3px rgba(31,35,40,.04);
     }
     .panel-head {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: 8px 12px;
       padding: 11px 16px;
       background: var(--panel-2);
       border-bottom: 1px solid var(--border);
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
+      min-width: 0;
     }
-    .panel-body { padding: 12px 16px; overflow-x: auto; }
+    .panel-head > * { min-width: 0; }
+    .panel-body { padding: 14px 16px; overflow-x: auto; min-width: 0; }
 
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--row-border); }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--row-border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; white-space: nowrap; }
     tr:last-child td { border-bottom: none; }
     code {
       font-family: Consolas, "Cascadia Code", monospace;
-      font-size: 12px;
+      font-size: 11.5px;
       background: var(--code-bg);
       color: var(--text);
       padding: 2px 5px;
       border-radius: 4px;
+      word-break: break-word;
     }
 
-    .tabs { display: flex; gap: 6px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .tab-btn {
       padding: 4px 10px;
       font-size: 12px;
@@ -189,8 +232,19 @@
       border: 1px solid transparent;
       color: var(--muted);
       box-shadow: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
     }
-    .tab-btn.active { background: var(--panel); border-color: var(--border); color: var(--text); }
+    .tab-btn.active { background: var(--panel); border-color: var(--border); color: var(--text); font-weight: 600; }
+    .tab-cnt {
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--code-bg);
+      color: var(--muted);
+      font-weight: 600;
+    }
 
     .log-box {
       background: #f8fafc;
@@ -225,7 +279,7 @@
       z-index: 999;
     }
     .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
-    .filter-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
     .filter-input {
       padding: 5px 10px;
       border: 1px solid var(--border);
@@ -233,7 +287,8 @@
       font-size: 12px;
       background: #ffffff;
       color: var(--text);
-      min-width: 220px;
+      min-width: 0;
+      max-width: 100%;
     }
     .modal-backdrop {
       position: fixed;
@@ -319,6 +374,18 @@
       </div>
     </header>
 
+    <div id="liveStrip" class="live-strip">
+      <span class="live-pill"><span id="liveDotConn" class="live-dot ok"></span><strong id="liveConnText">Canlı Akış (3 sn)</strong></span>
+      <span class="live-sep">|</span>
+      <span class="live-pill"><span id="liveDotBot" class="live-dot"></span><span id="liveBotText">Telegram Bot: Kontrol ediliyor...</span></span>
+      <span class="live-sep">|</span>
+      <span class="live-pill"><span id="liveDotTasks" class="live-dot"></span><span id="liveTasksText">Görevler: —</span></span>
+      <span class="live-sep">|</span>
+      <span class="live-pill"><span id="liveDotKb" class="live-dot"></span><span id="liveKbText">FTS5 Bilgi Tabanı: —</span></span>
+      <span class="live-sep">|</span>
+      <span class="live-pill"><span id="liveDotSec" class="live-dot"></span><span id="liveSecText">Staging / İnceleme: —</span></span>
+    </div>
+
     <div id="desktopWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #d4a72c; background:#fff8c5; color:#6e4700; font-size:13px; font-weight:500;"></div>
     <div id="quarantineWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #ff8182; background:#ffebe9; color:#cf222e; font-size:13px; font-weight:500; justify-content:space-between; align-items:center; gap:12px;">
       <span id="quarantineWarnText"></span>
@@ -391,9 +458,31 @@
       <div class="panel">
         <div class="panel-head">
           <span id="tasksPanelHeader">Windows Görev Zamanlayıcı (AKE_*)</span>
-          <button style="padding:3px 8px; font-size:12px;" onclick="runAction('refresh_tasks')">Görevleri Sorgula</button>
+          <button class="btn-sm" onclick="runAction('refresh_tasks')">↻ Görevleri Sorgula</button>
         </div>
         <div class="panel-body" id="tasksContainer"></div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom: 16px;">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="izleyici" onclick="switchLogTab('izleyici', this)">izleyici.log <span id="logCnt_izleyici" class="tab-cnt">0</span></button>
+          <button class="tab-btn" data-tab="canliCikti" onclick="switchLogTab('canliCikti', this)">canli-cikti.log <span id="logCnt_canliCikti" class="tab-cnt">0</span></button>
+          <button class="tab-btn" data-tab="canliHata" onclick="switchLogTab('canliHata', this)">canli-hata.log <span id="logCnt_canliHata" class="tab-cnt">0</span></button>
+          <button class="tab-btn" data-tab="telegramBot" onclick="switchLogTab('telegramBot', this)">🤖 telegram-bot.log <span id="logCnt_telegramBot" class="tab-cnt">0</span></button>
+          <button class="tab-btn" data-tab="panel" onclick="switchLogTab('panel', this)">Panel Günlüğü <span id="logCnt_panel" class="tab-cnt">0</span></button>
+        </div>
+        <div class="filter-bar">
+          <input type="text" id="logSearchInput" class="filter-input" style="width:180px;" placeholder="Loglarda filtrele..." oninput="renderLogs()" />
+          <span id="logUpdatedLabel" style="font-size:11.5px; color:var(--muted); white-space:nowrap;">—</span>
+          <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer; white-space:nowrap;">
+            <input type="checkbox" id="pinBottom" checked /> En alta sabitle
+          </label>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div id="logBox" class="log-box">Yükleniyor...</div>
       </div>
     </div>
 
@@ -401,17 +490,17 @@
       <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
-            <span>🔍 Global Bilgi Arama (SQLite FTS5) &amp; Çalışma Yardımcıları</span>
+            <span>🔍 Global Bilgi Arama (FTS5) &amp; Çalışma Yardımcıları</span>
           </div>
           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-            <select id="studyAidCourse" class="filter-input" style="min-width:110px; padding:4px 8px;"></select>
-            <button class="btn-sm" onclick="genStudyAid('formula', this)">📐 Formül Kağıdı</button>
-            <button class="btn-sm" onclick="genStudyAid('anki', this)">🃏 Anki Flashcard</button>
+            <select id="studyAidCourse" class="filter-input" style="width:110px; padding:4px 8px;"></select>
+            <button class="btn-sm" onclick="genStudyAid('formula', this)">📐 Formül</button>
+            <button class="btn-sm" onclick="genStudyAid('anki', this)">🃏 Anki</button>
           </div>
         </div>
         <div class="panel-body">
           <div class="filter-bar" style="margin-bottom:10px;">
-            <input type="text" id="ftsQueryInput" class="filter-input" style="flex:1;" placeholder="Tüm notlarda ve önbellekte ara (ör. Simplex, Hessian, Nusselt)..." onkeydown="if(event.key==='Enter') runKnowledgeSearch()" />
+            <input type="text" id="ftsQueryInput" class="filter-input" style="flex:1 1 180px;" placeholder="Tüm notlarda ve önbellekte ara (ör. Simplex, Hessian, Nusselt)..." onkeydown="if(event.key==='Enter') runKnowledgeSearch()" />
             <button class="primary btn-sm" onclick="runKnowledgeSearch()">Ara</button>
           </div>
           <div id="ftsResultsBox"><div class="empty">Arama yapmak için bir terim girin.</div></div>
@@ -427,9 +516,9 @@
         </div>
         <div class="panel-body">
           <div class="filter-bar" style="margin-bottom:10px;">
-            <select id="dlCourse" class="filter-input" style="min-width:95px;"></select>
-            <input type="text" id="dlTitle" class="filter-input" style="min-width:160px; flex:1;" placeholder="Teslim başlığı..." />
-            <input type="datetime-local" id="dlDue" class="filter-input" style="min-width:170px;" />
+            <select id="dlCourse" class="filter-input" style="flex:0 0 95px;"></select>
+            <input type="text" id="dlTitle" class="filter-input" style="flex:1 1 140px;" placeholder="Teslim başlığı..." />
+            <input type="datetime-local" id="dlDue" class="filter-input" style="flex:1 1 155px;" />
             <button class="primary btn-sm" onclick="addDeadlineItem()">+ Ekle</button>
           </div>
           <div id="deadlinesBox"></div>
@@ -536,49 +625,32 @@
 
     <div class="panel" style="margin-bottom: 14px;">
       <div class="panel-head">
-        <div style="display:flex; align-items:center; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span>📱 İki Yönlü Telegram &amp; Hedefli Onarım (4-Kademeli TikZ / Audit-First Excel)</span>
           <span id="tgStatusBadge" class="badge badge-muted">Telegram: Kontrol ediliyor...</span>
         </div>
       </div>
       <div class="panel-body">
         <div class="grid-2" style="margin-bottom:0;">
-          <div class="msg-card">
+          <div class="msg-card" style="min-width:0;">
             <div style="font-weight:600; font-size:13px; margin-bottom:8px;">🎨 4 Kademeli Görsel TikZ / LaTeX Onarımı</div>
             <div class="filter-bar" style="margin-bottom:8px;">
-              <input type="text" id="tikzTexPath" class="filter-input" style="flex:1;" placeholder="Göreli .tex yolu (ör. CS_101/03_LaTeX_Kaynaklari/not.tex)" />
-              <input type="text" id="tikzQuery" class="filter-input" style="min-width:130px;" placeholder="Şekil etiketi / sorgu..." />
+              <input type="text" id="tikzTexPath" class="filter-input" style="flex:1 1 180px;" placeholder="Göreli .tex yolu (ör. CS_101/03_LaTeX_Kaynaklari/not.tex)" />
+              <input type="text" id="tikzQuery" class="filter-input" style="flex:0 1 140px;" placeholder="Şekil etiketi / sorgu..." />
               <button class="btn-sm primary" onclick="runTargetedFixLatex(this)">🔍 Tara &amp; Onar</button>
             </div>
             <div id="tikzResultBox" class="empty">Hedef .tex dosyası girin; aşama 1-4 staging alanında izole çalıştırılır.</div>
           </div>
-          <div class="msg-card">
+          <div class="msg-card" style="min-width:0;">
             <div style="font-weight:600; font-size:13px; margin-bottom:8px;">📊 Kanıtlı Excel Röntgeni &amp; Audit-First Denetim</div>
             <div class="filter-bar" style="margin-bottom:8px;">
-              <input type="text" id="excelFilePath" class="filter-input" style="flex:1;" placeholder="Göreli .xlsx/.xlsm yolu" />
-              <input type="text" id="excelCell" class="filter-input" style="min-width:85px; width:95px;" placeholder="Hücre (ör. C5)" />
+              <input type="text" id="excelFilePath" class="filter-input" style="flex:1 1 180px;" placeholder="Göreli .xlsx/.xlsm yolu" />
+              <input type="text" id="excelCell" class="filter-input" style="flex:0 0 90px;" placeholder="Hücre (ör. C5)" />
               <button class="btn-sm primary" onclick="runTargetedAuditExcel(this)">🩻 Röntgen &amp; Denetle</button>
             </div>
             <div id="excelResultBox" class="empty">Yalnızca BUG_CONFIRMED durumunda staging onarımı açılır; NO_BUG_FOUND dosyaya dokunmaz.</div>
           </div>
         </div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-tab="izleyici" onclick="switchLogTab('izleyici', this)">izleyici.log (Son 80)</button>
-          <button class="tab-btn" data-tab="canliCikti" onclick="switchLogTab('canliCikti', this)">canli-cikti.log</button>
-          <button class="tab-btn" data-tab="canliHata" onclick="switchLogTab('canliHata', this)">canli-hata.log</button>
-          <button class="tab-btn" data-tab="panel" onclick="switchLogTab('panel', this)">Panel İşlem / Hata Günlüğü</button>
-        </div>
-        <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer;">
-          <input type="checkbox" id="pinBottom" checked /> En alta sabitle
-        </label>
-      </div>
-      <div class="panel-body">
-        <div id="logBox" class="log-box">Yükleniyor...</div>
       </div>
     </div>
   </div>
@@ -769,24 +841,79 @@
     function renderLogs() {
       const box = document.getElementById('logBox');
       if (!lastData || !lastData.logs) return;
-      let lines = lastData.logs[currentTab] || [];
+      const logsObj = lastData.logs || {};
+      const metaObj = lastData.logMeta || {};
+      ['izleyici', 'canliCikti', 'canliHata', 'telegramBot', 'panel'].forEach(k => {
+        const el = document.getElementById('logCnt_' + k);
+        if (!el) return;
+        const cnt = k === 'panel'
+          ? (logsObj.panel || []).length + clientPanelLogs.length
+          : (logsObj[k] || []).length;
+        el.textContent = cnt;
+      });
+      const updEl = document.getElementById('logUpdatedLabel');
+      if (updEl) {
+        const m = metaObj[currentTab];
+        updEl.textContent = m && m.updatedAt ? `Son yazım: ${m.updatedAt}` : 'Henüz kayıt yok';
+      }
+      let lines = logsObj[currentTab] || [];
       if (currentTab === 'panel') {
         lines = [...lines, ...clientPanelLogs];
       }
+      const q = (document.getElementById('logSearchInput')?.value || '').trim().toLowerCase();
+      if (q) {
+        lines = lines.filter(l => String(l).toLowerCase().includes(q));
+      }
       if (!lines.length) {
-        box.innerHTML = '<span class="empty">Kayıt yok.</span>';
+        box.innerHTML = `<span class="empty">${q ? 'Filtreyle eşleşen log satırı yok.' : 'Kayıt yok.'}</span>`;
         return;
       }
       box.innerHTML = lines.map(line => {
         let cls = 'log-info';
-        if (/ExitCode:\s*[1-9]|HATA|ERROR|failed/i.test(line)) cls = 'log-err';
+        if (/ExitCode:\s*[1-9]|HATA|ERROR|failed|Traceback|Exception/i.test(line)) cls = 'log-err';
         else if (/UYARI|KOTA|ATLANDI|WARN/i.test(line)) cls = 'log-warn';
-        else if (/BASARILI|TAMAMLANDI|ExitCode:\s*0|ZIP_ACILDI|URETILDI|\[OK\]|\[UI-OK\]/i.test(line)) cls = 'log-ok';
+        else if (/BASARILI|TAMAMLANDI|ExitCode:\s*0|ZIP_ACILDI|URETILDI|HTTP\/1\.1 200 OK|Application started|\[OK\]|\[UI-OK\]/i.test(line)) cls = 'log-ok';
         return `<div class="${cls}">${esc(line)}</div>`;
       }).join('');
       if (document.getElementById('pinBottom').checked) {
         box.scrollTop = box.scrollHeight;
       }
+    }
+
+    function renderLiveStrip(data) {
+      const setPill = (dotId, textId, dotCls, text) => {
+        const d = document.getElementById(dotId);
+        const t = document.getElementById(textId);
+        if (d) d.className = 'live-dot ' + dotCls;
+        if (t) t.textContent = text;
+      };
+      const autoOn = Boolean(document.getElementById('autoRefresh')?.checked);
+      setPill('liveDotConn', 'liveConnText', autoOn ? 'ok' : 'warn', autoOn ? `Canlı Akış (3 sn • ${data.timestamp.slice(11)})` : 'Canlı Akış Duraklatıldı');
+
+      const tg = data.telegramStatus || {};
+      if (tg.running) {
+        setPill('liveDotBot', 'liveBotText', 'ok', `Telegram Bot: Çalışıyor (PID ${tg.pid})`);
+      } else if (tg.ready) {
+        setPill('liveDotBot', 'liveBotText', 'warn', 'Telegram Bot: Hazır (Kapalı)');
+      } else {
+        setPill('liveDotBot', 'liveBotText', '', 'Telegram Bot: Devre Dışı');
+      }
+
+      const allTasks = data.tasks || [];
+      const activeTasks = allTasks.filter(t => t.State !== 'Disabled');
+      const runningTasks = activeTasks.filter(t => t.State === 'Running');
+      setPill('liveDotTasks', 'liveTasksText', activeTasks.length ? (runningTasks.length ? 'busy' : 'ok') : 'warn',
+        `Görevler: ${activeTasks.length} Aktif${runningTasks.length ? ` (${runningTasks.length} Çalışıyor)` : ''}`);
+
+      const kb = data.knowledgeDb || {};
+      setPill('liveDotKb', 'liveKbText', kb.exists ? 'ok' : 'warn',
+        kb.exists ? `FTS5 İndeks: ${kb.sizeKB} KB` : 'FTS5 İndeks: Yok');
+
+      const stCnt = Number(data.stagingPendingCount || 0);
+      const rvCnt = Number(data.reviewPendingCount || 0);
+      const qCnt = Number(data.quarantineCount || 0);
+      const secCls = qCnt > 0 ? 'err' : ((stCnt + rvCnt) > 0 ? 'warn' : 'ok');
+      setPill('liveDotSec', 'liveSecText', secCls, `Staging: ${stCnt} • İnceleme: ${rvCnt} • Karantina: ${qCnt}`);
     }
 
     function describeStage(target) {
@@ -973,6 +1100,7 @@
 
       renderSessions();
       renderLogs();
+      renderLiveStrip(data);
       updatePhase3Indicators(data);
       updatePhase4Indicators(data);
       updatePhase6Indicators(data);
@@ -1385,7 +1513,7 @@
           qBanner.style.display = 'none';
         }
       }
-      if (Date.now() - lastSecRefreshAt > 9000) {
+      if (Date.now() - lastSecRefreshAt > 6000) {
         refreshPhase3Panels();
       }
     }
@@ -1780,7 +1908,7 @@
     }
 
     async function refreshPhase5Metrics(force = false) {
-      if (!force && (Date.now() - lastMetricsAt < 10000)) return;
+      if (!force && (Date.now() - lastMetricsAt < 6000)) return;
       lastMetricsAt = Date.now();
       try {
         const res = await fetch('/api/metrics');
@@ -1855,9 +1983,12 @@
       const badge = document.getElementById('tgStatusBadge');
       const tg = (data && data.telegramStatus) || null;
       if (!badge || !tg) return;
-      if (tg.ready) {
+      if (tg.running) {
         badge.className = 'badge badge-green';
-        badge.textContent = 'Telegram: Hazır & Aktif';
+        badge.textContent = `● Telegram: Çalışıyor (PID ${tg.pid}${tg.lastLogAt ? ' • ' + tg.lastLogAt.slice(11) : ''})`;
+      } else if (tg.ready) {
+        badge.className = 'badge badge-yellow';
+        badge.textContent = '○ Telegram: Yapılandırıldı (Bot Kapalı)';
       } else if (tg.enabled) {
         badge.className = 'badge badge-yellow';
         badge.textContent = 'Telegram: .env Kimlik Bekleniyor';
@@ -1907,10 +2038,15 @@
     restoreUiStateFromStorageOrHash();
     fetchStatus(true);
     refreshPhase5Metrics(true);
+    refreshReviewQueue();
     setInterval(() => {
       if (document.getElementById('autoRefresh').checked) {
         fetchStatus(false);
         refreshPhase5Metrics(false);
+        if (Date.now() - lastReviewRefreshAt > 9000) {
+          lastReviewRefreshAt = Date.now();
+          refreshReviewQueue();
+        }
       }
     }, 3000);
     setInterval(() => {

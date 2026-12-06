@@ -252,20 +252,74 @@ def _discover_matching_pdf(root_dir: Path, tex_path: Path, explicit_pdf: str = "
     return None
 
 
-def get_telegram_status(config_path: Optional[Path]) -> Dict[str, Any]:
-    """Return non-secret Telegram bot readiness flags for Dashboard status."""
+def _is_pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == 259  # STILL_ACTIVE
+                return True
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def get_telegram_status(config_path: Optional[Path], state_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Return non-secret Telegram bot readiness + live process status for Dashboard."""
     cfg = action_router.load_telegram_runtime_config(config_arg=config_path, core_root=CORE_ROOT)
     tg = cfg["telegram"]
     env = cfg["env"]
     has_token = not action_router.is_missing_or_placeholder(env.get("bot_token", ""))
     allowed_int = action_router._parse_strict_int(env.get("allowed_user_id_raw", ""))
     has_user = bool(allowed_int is not None and allowed_int > 0)
+
+    sdir = Path(state_dir).resolve() if state_dir else Path(cfg.get("state_dir", CORE_ROOT)).resolve()
+    lock_file = sdir / ".telegram-bot.lock"
+    log_file = sdir / "telegram-bot.log"
+    bot_pid: Optional[int] = None
+    bot_running = False
+    if lock_file.is_file():
+        try:
+            raw_txt = lock_file.read_text(encoding="utf-8", errors="ignore").strip()
+            m_pid = re.search(r"(\d+)", raw_txt)
+            if m_pid:
+                cand_pid = int(m_pid.group(1))
+                if _is_pid_running(cand_pid):
+                    bot_pid = cand_pid
+                    bot_running = True
+        except Exception:
+            pass
+
+    last_log_at = ""
+    if log_file.is_file():
+        try:
+            last_log_at = datetime.fromtimestamp(log_file.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            last_log_at = ""
+
     return {
         "enabled": bool(tg["enabled"]),
         "hasToken": has_token,
         "hasAllowedUser": has_user,
         "configured": bool(has_token and has_user),
         "ready": bool(tg["enabled"] and has_token and has_user),
+        "running": bot_running,
+        "pid": bot_pid,
+        "lastLogAt": last_log_at,
         "pollIntervalSec": tg["poll_interval_sec"],
         "staleCommandMinutes": tg["stale_command_minutes"],
     }
