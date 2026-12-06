@@ -2023,6 +2023,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/study-aid",
             "/api/dry-run",
             "/api/notify/test",
+            "/api/models/config",
             "/api/actions/fix-latex",
             "/api/actions/audit-excel",
             "/api/telegram/ingest",
