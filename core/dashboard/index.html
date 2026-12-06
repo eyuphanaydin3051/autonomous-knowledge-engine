@@ -377,56 +377,7 @@
     </div>
 
     <div class="grid-2">
-      <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
-          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
-        </div>
-        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
-      </div>
-      <div class="panel-body">
-        <div id="anlTabCharts">
-          <div class="cards" style="margin-bottom:12px;">
-            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
-            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
-            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
-          </div>
-          <div class="grid-2" style="margin-bottom:8px;">
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
-              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
-            </div>
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
-              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
-            </div>
-          </div>
-        </div>
-        <div id="anlTabNotify" style="display:none;">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
-            </label>
-            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
-              <option value="telegram">Telegram</option>
-              <option value="discord">Discord</option>
-              <option value="ntfy">ntfy</option>
-            </select>
-            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
-            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
-            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
-            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
-            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
-            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
-          </div>
-          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
-          <div id="notifyHistoryBox"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
+      <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
             <span>Öncelik Kuyruğu & Bekleyen Ham Dosyalar</span>
@@ -437,56 +388,7 @@
         <div class="panel-body" id="queueContainer"></div>
       </div>
 
-      <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
-          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
-        </div>
-        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
-      </div>
-      <div class="panel-body">
-        <div id="anlTabCharts">
-          <div class="cards" style="margin-bottom:12px;">
-            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
-            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
-            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
-          </div>
-          <div class="grid-2" style="margin-bottom:8px;">
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
-              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
-            </div>
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
-              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
-            </div>
-          </div>
-        </div>
-        <div id="anlTabNotify" style="display:none;">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
-            </label>
-            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
-              <option value="telegram">Telegram</option>
-              <option value="discord">Discord</option>
-              <option value="ntfy">ntfy</option>
-            </select>
-            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
-            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
-            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
-            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
-            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
-            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
-          </div>
-          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
-          <div id="notifyHistoryBox"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
+      <div class="panel">
         <div class="panel-head">
           <span id="tasksPanelHeader">Windows Görev Zamanlayıcı (AKE_*)</span>
           <button style="padding:3px 8px; font-size:12px;" onclick="runAction('refresh_tasks')">Görevleri Sorgula</button>
@@ -496,56 +398,7 @@
     </div>
 
     <div class="grid-2">
-      <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
-          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
-        </div>
-        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
-      </div>
-      <div class="panel-body">
-        <div id="anlTabCharts">
-          <div class="cards" style="margin-bottom:12px;">
-            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
-            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
-            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
-          </div>
-          <div class="grid-2" style="margin-bottom:8px;">
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
-              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
-            </div>
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
-              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
-            </div>
-          </div>
-        </div>
-        <div id="anlTabNotify" style="display:none;">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
-            </label>
-            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
-              <option value="telegram">Telegram</option>
-              <option value="discord">Discord</option>
-              <option value="ntfy">ntfy</option>
-            </select>
-            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
-            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
-            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
-            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
-            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
-            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
-          </div>
-          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
-          <div id="notifyHistoryBox"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
+      <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
             <span>🔍 Global Bilgi Arama (SQLite FTS5) &amp; Çalışma Yardımcıları</span>
@@ -565,56 +418,7 @@
         </div>
       </div>
 
-      <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
-          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
-        </div>
-        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
-      </div>
-      <div class="panel-body">
-        <div id="anlTabCharts">
-          <div class="cards" style="margin-bottom:12px;">
-            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
-            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
-            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
-          </div>
-          <div class="grid-2" style="margin-bottom:8px;">
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
-              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
-            </div>
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
-              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
-            </div>
-          </div>
-        </div>
-        <div id="anlTabNotify" style="display:none;">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
-            </label>
-            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
-              <option value="telegram">Telegram</option>
-              <option value="discord">Discord</option>
-              <option value="ntfy">ntfy</option>
-            </select>
-            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
-            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
-            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
-            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
-            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
-            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
-          </div>
-          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
-          <div id="notifyHistoryBox"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
+      <div class="panel">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
             <span>📅 Teslim Takvimi (Deadlines)</span>
@@ -726,6 +530,37 @@
           </div>
           <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
           <div id="notifyHistoryBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom: 14px;">
+      <div class="panel-head">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span>📱 İki Yönlü Telegram &amp; Hedefli Onarım (4-Kademeli TikZ / Audit-First Excel)</span>
+          <span id="tgStatusBadge" class="badge badge-muted">Telegram: Kontrol ediliyor...</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="grid-2" style="margin-bottom:0;">
+          <div class="msg-card">
+            <div style="font-weight:600; font-size:13px; margin-bottom:8px;">🎨 4 Kademeli Görsel TikZ / LaTeX Onarımı</div>
+            <div class="filter-bar" style="margin-bottom:8px;">
+              <input type="text" id="tikzTexPath" class="filter-input" style="flex:1;" placeholder="Göreli .tex yolu (ör. CS_101/03_LaTeX_Kaynaklari/not.tex)" />
+              <input type="text" id="tikzQuery" class="filter-input" style="min-width:130px;" placeholder="Şekil etiketi / sorgu..." />
+              <button class="btn-sm primary" onclick="runTargetedFixLatex(this)">🔍 Tara &amp; Onar</button>
+            </div>
+            <div id="tikzResultBox" class="empty">Hedef .tex dosyası girin; aşama 1-4 staging alanında izole çalıştırılır.</div>
+          </div>
+          <div class="msg-card">
+            <div style="font-weight:600; font-size:13px; margin-bottom:8px;">📊 Kanıtlı Excel Röntgeni &amp; Audit-First Denetim</div>
+            <div class="filter-bar" style="margin-bottom:8px;">
+              <input type="text" id="excelFilePath" class="filter-input" style="flex:1;" placeholder="Göreli .xlsx/.xlsm yolu" />
+              <input type="text" id="excelCell" class="filter-input" style="min-width:85px; width:95px;" placeholder="Hücre (ör. C5)" />
+              <button class="btn-sm primary" onclick="runTargetedAuditExcel(this)">🩻 Röntgen &amp; Denetle</button>
+            </div>
+            <div id="excelResultBox" class="empty">Yalnızca BUG_CONFIRMED durumunda staging onarımı açılır; NO_BUG_FOUND dosyaya dokunmaz.</div>
+          </div>
         </div>
       </div>
     </div>
@@ -1140,6 +975,7 @@
       renderLogs();
       updatePhase3Indicators(data);
       updatePhase4Indicators(data);
+      updatePhase6Indicators(data);
     }
 
     let currentModalConv = null;
@@ -2013,6 +1849,58 @@
         showToast(`Test çalıştı (İletilmedi: ${res.suppressed_reason})`, true);
       }
       refreshPhase5Metrics(true);
+    }
+
+    function updatePhase6Indicators(data) {
+      const badge = document.getElementById('tgStatusBadge');
+      const tg = (data && data.telegramStatus) || null;
+      if (!badge || !tg) return;
+      if (tg.ready) {
+        badge.className = 'badge badge-green';
+        badge.textContent = 'Telegram: Hazır & Aktif';
+      } else if (tg.enabled) {
+        badge.className = 'badge badge-yellow';
+        badge.textContent = 'Telegram: .env Kimlik Bekleniyor';
+      } else {
+        badge.className = 'badge badge-muted';
+        badge.textContent = tg.configured ? 'Telegram: Devre Dışı (.env Hazır)' : 'Telegram: Yapılandırılmadı';
+      }
+    }
+
+    async function runTargetedFixLatex(btnEl) {
+      const texPath = (document.getElementById('tikzTexPath')?.value || '').trim();
+      const query = (document.getElementById('tikzQuery')?.value || '').trim();
+      const box = document.getElementById('tikzResultBox');
+      if (!texPath) { showToast('Lütfen .tex dosya yolunu girin.', true); return; }
+      if (box) box.innerHTML = '<div class="empty">Kademe 1-4 çalıştırılıyor...</div>';
+      const res = await postJson('/api/actions/fix-latex', { texPath, query, fixMode: 'auto' }, btnEl, '⏳ Onarılıyor...');
+      if (!box) return;
+      if (!res || !res.ok) {
+        box.innerHTML = `<div style="color:var(--red); font-size:12px;">${esc((res && res.message) || 'İşlem başarısız.')}</div>`;
+        return;
+      }
+      const baImg = res.beforeAfterPng
+        ? `<div style="margin-top:8px;"><img src="/api/raw-file?path=${encodeURIComponent(res.beforeAfterPng)}" style="max-width:100%; border-radius:6px; border:1px solid var(--border);" /></div>`
+        : '';
+      box.innerHTML = `<div style="font-size:12px;"><strong>${esc(res.message)}</strong><br/>Staging Job: <code>${esc(res.job_id)}</code> • Çakışma: ${esc(res.beforeOverlaps)} → ${esc(res.afterOverlaps)}</div>${baImg}`;
+      refreshPhase3Panels();
+    }
+
+    async function runTargetedAuditExcel(btnEl) {
+      const filePath = (document.getElementById('excelFilePath')?.value || '').trim();
+      const cell = (document.getElementById('excelCell')?.value || '').trim();
+      const box = document.getElementById('excelResultBox');
+      if (!filePath) { showToast('Lütfen Excel dosya yolunu girin.', true); return; }
+      if (box) box.innerHTML = '<div class="empty">0-token X-Ray ve Audit-First kontrolü çalıştırılıyor...</div>';
+      const res = await postJson('/api/actions/audit-excel', { filePath, cell }, btnEl, '⏳ Denetleniyor...');
+      if (!box) return;
+      if (!res || !res.ok) {
+        box.innerHTML = `<div style="color:var(--red); font-size:12px;">${esc((res && res.message) || 'Denetim başarısız.')}</div>`;
+        return;
+      }
+      const vCls = res.verdict === 'NO_BUG_FOUND' ? 'badge-green' : (res.verdict === 'BUG_CONFIRMED' ? 'badge-red' : 'badge-yellow');
+      box.innerHTML = `<div style="font-size:12px;"><span class="badge ${vCls}">${esc(res.verdict)}</span> <strong>${esc(res.message)}</strong></div>`;
+      refreshPhase3Panels();
     }
 
     window.addEventListener('hashchange', restoreUiStateFromStorageOrHash);

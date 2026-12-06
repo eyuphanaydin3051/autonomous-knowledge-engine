@@ -26,6 +26,7 @@ if str(APP_DIR) not in sys.path:
 import phase3_api
 import phase4_api
 import phase5_api
+import phase6_api
 
 CORE_ROOT = APP_DIR.parent.parent
 ORCHESTRATOR_DIR = CORE_ROOT / "core" / "orchestrator"
@@ -701,6 +702,7 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "verifications": verifications,
         "deadlines": deadlines_list,
         "urgentDeadlinesCount": len(urgent_deadlines),
+        "telegramStatus": phase6_api.get_telegram_status(CONFIG_PATH),
         "sessions": recent_sessions,
         "logs": {
             "izleyici": _tail_lines(LOG_PATH, 80),
@@ -1783,6 +1785,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/study-aid",
             "/api/dry-run",
             "/api/notify/test",
+            "/api/actions/fix-latex",
+            "/api/actions/audit-excel",
+            "/api/telegram/ingest",
         ):
             self.send_error(404, "Not Found")
             return
@@ -1823,6 +1828,24 @@ class PanelHandler(BaseHTTPRequestHandler):
         if req_path == "/api/notify/test":
             code, res = phase5_api.handle_notify_post(CONFIG_PATH, SCRIPTS_DIR, body)
             panel_log("OK" if res.get("ok") else "HATA", f"notify: {res.get('message', res.get('suppressed_reason', ''))}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/actions/fix-latex":
+            code, res = phase6_api.handle_fix_latex(ROOT_DIR, SCRIPTS_DIR, CONFIG_PATH, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"fix-latex: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/actions/audit-excel":
+            code, res = phase6_api.handle_audit_excel(ROOT_DIR, SCRIPTS_DIR, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"audit-excel ({res.get('verdict', '?')}): {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/telegram/ingest":
+            code, res = phase6_api.handle_telegram_ingest(ROOT_DIR, SCRIPTS_DIR, COURSES, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"telegram-ingest: {res.get('message', '')}")
             self._send_json(code, res)
             return
 

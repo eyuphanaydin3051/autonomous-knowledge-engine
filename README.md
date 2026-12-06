@@ -30,11 +30,11 @@ autonomous-knowledge-engine/
 
 ### Core Components
 
-- **Orchestrator (`core/orchestrator/`)**: Monitors the configured workspace, triages new or modified files using `workspace.json` patterns, executes AI skill pipelines with configurable primary/fallback model chains, and tracks queue/lock state.
-- **Skills & Exam Packager (`core/skills-core/`, `exam-pack.py`)**: Houses portable academic skills (lecture summarization, problem solving, LaTeX compilation) and `exam-pack.py`, which mechanically assembles checked study units into a single LaTeX exam study package PDF.
+- **Orchestrator (`core/orchestrator/`)**: Monitors the configured workspace (`NightPipeline`, `FastLane`/`HeavyLane`, partial-sync stability guard, `-DryRun` simulation, Pester unit tests), enforces archive security (Zip Slip & Zip Bomb quarantine to `_Karantina/`), validates numerical solutions with `pint`/`sympy` (`numeric_verifier.py`), routes low-confidence inputs to `_Inceleme_Gerekli/`, maintains SQLite FTS5 knowledge search & deadline calendars, logs `metrics.jsonl` telemetry, and runs targeted visual TikZ (`figure_locator.py`) and audit-first Excel (`excel_xray.py`) diagnostics.
+- **Skills & Exam Packager (`core/skills-core/`, `exam-pack.py`)**: Houses portable academic skills (`summary-notes`, `problem-solver`, `latex-formatter`, `visual-latex-fix`, `spreadsheet-audit-fix`, etc.) and `exam-pack.py`, which mechanically assembles checked study units into a single LaTeX exam study package PDF.
 - **Profiles (`profiles/`)**: Decouples institutional/domain conventions from `core/`. Start from `profiles/example-academic/` or place private customizations in `profiles/local-custom/` (git-ignored).
-- **Dashboard (`core/dashboard/`)**: Serves a local status UI (`dashboard.host:port` in `config.yaml`) showing active queues, triage history, deadlines, and session logs.
-- **Integrations (`core/integrations/telegram/`)**: Optional Telegram bot control and quiet-hours-aware notifications via `.env`.
+- **Dashboard (`core/dashboard/`)**: Serves a local status UI (`dashboard.host:port` in `config.yaml`) with queue controls, staging approval & Git rollback, human review queue, FTS5 global search, analytics charts, `-DryRun` preview, quiet-hours notifications (`telegram`/`discord`/`ntfy`), and targeted TikZ/Excel repair triggers.
+- **Integrations (`core/integrations/telegram/`)**: Optional private-chat-only Telegram bot (`TELEGRAM_ALLOWED_USER_ID` gated, hibernate stale-command guard, 0-token commands `/durum`/`/son`/`/kuyruk`/`/onaylar`/`/gece_baslat`, inline approval keyboards, <=50 MB file ingestion, and Before/After PNG proof delivery).
 
 ---
 
