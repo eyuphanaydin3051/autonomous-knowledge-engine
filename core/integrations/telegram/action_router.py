@@ -1181,6 +1181,95 @@ def _read_local_quarantine(
     return items
 
 
+def _resume_hint(session: Dict[str, Any]) -> str:
+    """Resume command for a session record, by engine (Claude Code or agy)."""
+    cid = str(session.get("ConversationId") or "").strip()
+    if not cid:
+        return ""
+    model = str(session.get("Model") or "").strip().lower()
+    if model.startswith("claude") or str(session.get("Provider") or "").lower() == "claude":
+        return f"claude --resume {cid}"
+    return f"agy --conversation {cid}"
+
+
+def _short_target(session: Dict[str, Any], limit: int = 90) -> str:
+    t = str(session.get("Target") or "Bilinmiyor").strip().splitlines()[0].strip()
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def _engine_icon(session: Dict[str, Any]) -> str:
+    return "🟣" if str(session.get("Model") or "").strip().lower().startswith("claude") else "🔷"
+
+
+def _count_claude_jobs(timeout: int = 6) -> Optional[int]:
+    """Number of headless `claude.exe -p` agent jobs (ignores 0-token /usage probes)."""
+    if os.name != "nt":
+        return None
+    ps = (
+        "@(Get-CimInstance Win32_Process -Filter \"name='claude.exe'\" | "
+        "Where-Object { $_.CommandLine -match ' -p ' -and $_.CommandLine -notmatch '/usage' }).Count"
+    )
+    try:
+        cp = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return int((cp.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        return None
+
+
+def _claude_side_status(state_p: Optional[Path], ws_p: Optional[Path]) -> Dict[str, Any]:
+    """0-token Claude Code side of /durum: jobs, rate-limit pause, scheduler quota read, project phases."""
+    out: Dict[str, Any] = {"jobs": _count_claude_jobs(), "pause_until": "", "quota_line": "", "last_action": "", "projects": []}
+    if state_p is not None:
+        pause = _read_json_safe(state_p / ".claude-quota-pause.json", {})
+        if isinstance(pause, dict) and pause.get("retry_after"):
+            try:
+                until = datetime.fromisoformat(str(pause["retry_after"]))
+                if until > datetime.now(until.tzinfo or None):
+                    out["pause_until"] = until.strftime("%H:%M")
+            except Exception:
+                pass
+        log_p = state_p / "proje-zamanlayici.log"
+        if log_p.is_file():
+            try:
+                tail = log_p.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+            except OSError:
+                tail = []
+            for ln in reversed(tail):
+                if not out["quota_line"] and "[KOTA]" in ln:
+                    m = re.search(r"5s kalan: %(\d+).*Haftalik kalan: %(\d+)", ln)
+                    ts = ln[1:17] if ln.startswith("[") else ""
+                    if m:
+                        out["quota_line"] = f"5 saatlik %{m.group(1)} kalan · haftalık %{m.group(2)} kalan ({ts[11:16] or '?'} okuması)"
+                if not out["last_action"] and "[KOTA]" not in ln and "[ProjectLoop]" in ln:
+                    out["last_action"] = re.sub(r"^\[[^\]]+\]\s*\[ProjectLoop\]\s*", "", ln)[:140]
+                if out["quota_line"] and out["last_action"]:
+                    break
+    if ws_p is not None:
+        for pf in sorted(ws_p.glob("*/04_Proje/proje_kisitlari.json")):
+            d = _read_json_safe(pf, {})
+            if not isinstance(d, dict):
+                continue
+            fazlar = [f for f in (d.get("fazlar") or []) if isinstance(f, dict)]
+            if not fazlar:
+                continue
+            done = sum(1 for f in fazlar if str(f.get("durum")).lower() == "tamamlandi")
+            cur = next((f for f in sorted(fazlar, key=lambda x: int(x.get("faz_no") or 0)) if str(f.get("durum")).lower() != "tamamlandi"), None)
+            kal = d.get("kaldigi_yer") if isinstance(d.get("kaldigi_yer"), dict) else {}
+            if cur is None:
+                state = "tüm fazlar bitti"
+            elif kal.get("aktif") and str(kal.get("faz_no")) == str(cur.get("faz_no")):
+                state = f"Faz {cur.get('faz_no')} yarıda, devam bekliyor"
+            else:
+                state = f"Faz {cur.get('faz_no')} {cur.get('durum')}"
+            auto = (d.get("kisitlar") or {}).get("otomatik_tetikleme_uygun") if isinstance(d.get("kisitlar"), dict) else None
+            out["projects"].append(f"{pf.parents[1].name}: {done}/{len(fazlar)} faz · {state}" + ("" if auto else " (otomatik kapalı)"))
+    return out
+
+
 def _format_durum(payload: Dict[str, Any], offline: bool = False) -> str:
     lock = payload.get("lock") if isinstance(payload.get("lock"), dict) else {}
     quota = payload.get("quota") if isinstance(payload.get("quota"), dict) else {}
@@ -1204,20 +1293,36 @@ def _format_durum(payload: Dict[str, Any], offline: bool = False) -> str:
     lines = [
         "📊 Sistem Durumu" + (" (yerel - panel çevrimdışı)" if offline else ""),
         f"• İzleyici: {engine_state}",
-        f"• Aktif agy süreci: {len(procs)}",
+        "",
+        "🔷 agy (ödev, not, LaTeX, gece)",
+        f"• Çalışan süreç: {len(procs)}",
         f"• Kota durumu: {quota_txt}",
         f"• Kuyruk: {len(queue_items)} öğe",
         f"• Onay bekleyen — Staging: {payload.get('stagingPendingCount', 0)}, İnceleme: {payload.get('reviewPendingCount', 0)}, Karantina: {payload.get('quarantineCount', 0)}",
     ]
+    cl = payload.get("claude") if isinstance(payload.get("claude"), dict) else None
+    if cl is not None:
+        jobs = cl.get("jobs")
+        lines += ["", "🟣 Claude Code (projeler)"]
+        lines.append(f"• Çalışan proje işi: {jobs if jobs is not None else '?'}")
+        if cl.get("pause_until"):
+            lines.append(f"• 🔴 Rate-limit beklemesi: {cl['pause_until']}'e kadar")
+        if cl.get("quota_line"):
+            lines.append(f"• Kota: {cl['quota_line']}")
+        if cl.get("last_action"):
+            lines.append(f"• Zamanlayıcı: {cl['last_action']}")
+        for pr in cl.get("projects") or []:
+            lines.append(f"• {pr}")
+        lines.append("  (anlık yüzdeler için /kota)")
     if sessions:
         last = sessions[0]
         if isinstance(last, dict):
-            cid = str(last.get("ConversationId") or "").strip()
-            target = str(last.get("Target") or "Bilinmiyor").strip()
+            target = _short_target(last)
             code = last.get("ExitCode")
-            lines.append(f"• Son oturum: {target} (Kod: {code})")
-            if cid:
-                lines.append(f"  agy --conversation {cid}")
+            lines += ["", f"• Son oturum: {_engine_icon(last)} {target} (Kod: {code})"]
+            hint = _resume_hint(last)
+            if hint:
+                lines.append(f"  {hint}")
     return "\n".join(lines)
 
 
@@ -1229,15 +1334,15 @@ def _format_son(sessions: List[Dict[str, Any]], log_lines: List[str], offline: b
             if not isinstance(s, dict):
                 continue
             ts = str(s.get("Timestamp") or "").strip()
-            target = str(s.get("Target") or "Bilinmeyen").strip()
+            target = _short_target(s)
             model = str(s.get("Model") or "").strip()
             code = s.get("ExitCode")
             dur = s.get("DurationSec")
             cid = str(s.get("ConversationId") or "").strip()
             dur_str = f" | {dur}s" if dur is not None else ""
-            lines.append(f"• [{ts}] {target} ({model}, Kod: {code}{dur_str})")
+            lines.append(f"• {_engine_icon(s)} [{ts}] {target} ({model}, Kod: {code}{dur_str})")
             if cid:
-                lines.append(f"  agy --conversation {cid}")
+                lines.append(f"  {_resume_hint(s)}")
     else:
         lines.append("• Kayıtlı oturum bulunamadı.")
 
@@ -2289,6 +2394,7 @@ def handle_command(
     if cmd_clean in ("durum", "status"):
         ok, _code, data, _err = _http_json("GET", f"{base_url}/api/status", timeout=timeout)
         if ok and isinstance(data, dict):
+            data["claude"] = _claude_side_status(state_p, ws_p)
             txt = _format_durum(data, offline=False)
             return {
                 "ok": True,
@@ -2318,6 +2424,7 @@ def handle_command(
                 "reviewPendingCount": len(review_items),
                 "quarantineCount": len(quarantine_items),
                 "sessions": list(reversed(sessions[-5:])),
+                "claude": _claude_side_status(state_p, ws_p),
             }
             txt = _format_durum(local_payload, offline=True)
             return {
