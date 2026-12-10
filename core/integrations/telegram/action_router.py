@@ -2769,8 +2769,30 @@ def _lookup_review_course(base_url: str, item_id: str, timeout: int) -> str:
     return ""
 
 
-def _fetch_courses(base_url: str, timeout: int) -> List[str]:
+_STATUS_CACHE: Dict[str, Any] = {}
+_STATUS_CACHE_LOCK = threading.Lock()
+_STATUS_CACHE_TTL = 20.0
+
+
+def _get_status_cached(base_url: str, timeout: int) -> Tuple[bool, Any]:
+    """One `/api/status` fetch shared by course lookup and the health snapshot (20 s TTL).
+
+    A chat message used to fetch the ~70 KB payload twice before the model even started.
+    """
+    now = time.time()
+    with _STATUS_CACHE_LOCK:
+        hit = _STATUS_CACHE.get(base_url)
+        if hit and now - hit[0] < _STATUS_CACHE_TTL:
+            return True, hit[1]
     ok, _code, data, _err = _http_json("GET", f"{base_url}/api/status", timeout=timeout)
+    if ok and isinstance(data, dict):
+        with _STATUS_CACHE_LOCK:
+            _STATUS_CACHE[base_url] = (time.time(), data)
+    return ok, data
+
+
+def _fetch_courses(base_url: str, timeout: int) -> List[str]:
+    ok, data = _get_status_cached(base_url, timeout)
     if ok and isinstance(data, dict) and isinstance(data.get("courses"), list):
         return [str(c).strip() for c in data["courses"] if str(c).strip()]
     return []
@@ -5338,7 +5360,7 @@ def _collect_health_snapshot(
     timeout: int = 6,
 ) -> Dict[str, Any]:
     base_url = _normalize_dashboard_url(dashboard_url)
-    ok, _code, data, _err = _http_json("GET", f"{base_url}/api/status", timeout=timeout)
+    ok, data = _get_status_cached(base_url, timeout)
     if ok and isinstance(data, dict):
         return {
             "source": "dashboard",
@@ -6036,6 +6058,7 @@ def handle_health_chat(
         f"- You have FULL READ ACCESS to the entire workspace (`{ws_disp}`): freely search directories, read `.md`, `.tex`, `.pdf`, `.xlsx`/`.xlsm`, `.m`, `.py`, `.json`, and images, or run read-only inspection commands to verify facts accurately.\n"
         "- STRICT WRITE PROHIBITION: Do NOT edit, create, move, delete, or compile any workspace files in this read-only chat turn. If the user's request includes creating/editing/compiling a file or PDF, simply end with one short sentence: 'Dosya oluşturma, PDF derleme ve Telegram'dan gönderim için aşağıdaki onay butonundan model seçebilirsiniz.' NEVER claim that you cannot send files on Telegram and NEVER ask the user to manually type `/ajan`, because 1-click approval buttons and automatic Telegram PDF delivery are attached automatically.\n"
         f"{course_protocol_block}\n"
+        "- FAST PATH: If the message is small talk, an acknowledgement, a remark about the system/device, or otherwise needs no course material, answer directly from this prompt and the telemetry below WITHOUT reading files or running tools; the course protocol above applies only to academic or project questions. For project/status questions, read only the relevant `*/04_Proje/proje_kisitlari.json` and README files, not lecture notes.\n"
         "- Answer concisely and accurately in Turkish. Cite filenames (plain names, NOT `file:///` links).\n"
         "- TELEGRAM FORMATTING: Never output raw LaTeX (`$...$`, `$$...$$`, `\\frac`, `\\begin{bmatrix}`) or `file:///` links. Use clean plain text and readable Unicode math symbols (d₁, d₂, ×, ≈, ⇒, ∑, √, ², ⁻⁶, ≤, ≥).\n"
         f"- Live system telemetry (if needed): {snap_compact}\n"

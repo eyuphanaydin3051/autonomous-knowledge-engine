@@ -634,10 +634,26 @@ def _query_scheduled_tasks() -> List[Dict[str, Any]]:
     return parsed if isinstance(parsed, list) else []
 
 
+_TASK_REFRESHING = threading.Event()
+
+
+def _refresh_tasks_background() -> None:
+    try:
+        _get_tasks_cached(force=True)
+    finally:
+        _TASK_REFRESHING.clear()
+
+
 def _get_tasks_cached(force: bool = False) -> Dict[str, Any]:
     now = time.time()
     with _TASK_CACHE_LOCK:
-        if not force and (now - _TASK_CACHE["updatedAt"] < _TASK_CACHE_TTL) and _TASK_CACHE["items"]:
+        fresh = (now - _TASK_CACHE["updatedAt"] < _TASK_CACHE_TTL)
+        if not force and _TASK_CACHE["items"]:
+            if not fresh and not _TASK_REFRESHING.is_set():
+                # Stale-while-revalidate: the scheduled-task query spawns PowerShell (1.5-4 s);
+                # serve the last list now and refresh it off the request path.
+                _TASK_REFRESHING.set()
+                threading.Thread(target=_refresh_tasks_background, daemon=True).start()
             return {"items": _TASK_CACHE["items"], "error": _TASK_CACHE["error"]}
     try:
         items = _query_scheduled_tasks()
