@@ -1,0 +1,552 @@
+"""Autonomous Claude Code Project Scheduler (ProjectLoop — INC-020).
+
+0-token hourly guard that scans `*/04_Proje/proje_kisitlari.json` (schema v2.0),
+checks live Claude Code `/usage` percentages (`Current session: N% used` and
+`Current week (all models): N% used`), verifies no `claude.exe -p` job or
+duplicate queue item is active, enforces strict phase prerequisite ordering
+(all prior phases must be `tamamlandi`), tracks per-project weekly % deltas
+with rounding tolerance, and dispatches ready phases via the Dashboard FastLane
+API (or local `audit_api.dispatch_agent_job` fallback).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+CORE_ROOT = Path(__file__).resolve().parent.parent.parent
+TG_DIR = CORE_ROOT / "core" / "integrations" / "telegram"
+DASH_DIR = CORE_ROOT / "core" / "dashboard"
+ORCH_DIR = CORE_ROOT / "core" / "orchestrator"
+
+for _p in (str(TG_DIR), str(DASH_DIR), str(ORCH_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import action_router  # type: ignore
+import audit_api  # type: ignore
+import notifier  # type: ignore
+
+MIN_SESSION_REMAINING_PCT = 20
+MIN_WEEKLY_REMAINING_PCT = 15
+ROUNDING_TOLERANCE_PCT = 2
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        if not path.is_file():
+            return default
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return default
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(path))
+
+
+def _log_line(state_dir: Path, msg: str) -> None:
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] [ProjectLoop] {msg}"
+    print(line)
+    try:
+        with (state_dir / "proje-zamanlayici.log").open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _find_active_claude_print_processes() -> List[Dict[str, Any]]:
+    """Detect any running `claude.exe -p ...` worker (excludes desktop GUI / chrome-native-host / `/usage`)."""
+    if os.name != "nt":
+        return []
+    ps_cmd = (
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "$_.Name -match '^claude' -and $_.CommandLine -match '(?i)\\s-p\\s' -and $_.CommandLine -notmatch '\"/usage\"|/usage' "
+        "} | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return []
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return [parsed]
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _get_live_claude_usage(state_dir: Path, claude_exe_cfg: str = "auto") -> Dict[str, Any]:
+    """Ensure MSYS_NO_PATHCONV=1 so `/usage` is never path-mangled even under Git Bash."""
+    prev_msys = os.environ.get("MSYS_NO_PATHCONV")
+    os.environ["MSYS_NO_PATHCONV"] = "1"
+    try:
+        return action_router.fetch_claude_usage_status(
+            claude_exe_cfg=claude_exe_cfg,
+            state_dir=state_dir,
+            timeout=12,
+        )
+    finally:
+        if prev_msys is None:
+            os.environ.pop("MSYS_NO_PATHCONV", None)
+        else:
+            os.environ["MSYS_NO_PATHCONV"] = prev_msys
+
+
+def _load_or_roll_budget_tracker(tracker_path: Path, weekly_reset: str, current_weekly_used: Optional[int]) -> Dict[str, Any]:
+    tracker = _read_json(tracker_path, {})
+    if not isinstance(tracker, dict):
+        tracker = {}
+    prev_reset = str(tracker.get("weekly_reset") or "").strip()
+    if weekly_reset and prev_reset and prev_reset != weekly_reset:
+        tracker = {
+            "weekly_reset": weekly_reset,
+            "projects": {},
+            "pending_run": None,
+            "updated_at": datetime.now().isoformat(),
+        }
+    if weekly_reset:
+        tracker["weekly_reset"] = weekly_reset
+    if not isinstance(tracker.get("projects"), dict):
+        tracker["projects"] = {}
+
+    # Settle any previously dispatched run once no active claude -p process is running
+    pending = tracker.get("pending_run")
+    if isinstance(pending, dict) and current_weekly_used is not None:
+        course = str(pending.get("course") or "").strip()
+        pre_used = pending.get("pre_weekly_used_pct")
+        if course and isinstance(pre_used, (int, float)):
+            delta = max(0, int(current_weekly_used) - int(pre_used))
+            proj_entry = tracker["projects"].get(course)
+            if not isinstance(proj_entry, dict):
+                proj_entry = {"weekly_used_pct": 0, "runs": 0}
+            proj_entry["weekly_used_pct"] = int(proj_entry.get("weekly_used_pct") or 0) + delta
+            proj_entry["runs"] = int(proj_entry.get("runs") or 0) + 1
+            proj_entry["last_delta_pct"] = delta
+            proj_entry["last_settled_at"] = datetime.now().isoformat()
+            tracker["projects"][course] = proj_entry
+        tracker["pending_run"] = None
+    tracker["updated_at"] = datetime.now().isoformat()
+    return tracker
+
+
+def _extract_primary_model(atanan_model: str, default_model: str) -> str:
+    raw = str(atanan_model or "").strip()
+    m = re.search(r"\b(claude:[a-z0-9._-]+(?::[a-z]+)?)\b", raw, re.IGNORECASE)
+    if m:
+        return m.group(1).lower()
+    m_agy = re.search(r"\b((?:agy:)?gemini-[a-z0-9._-]+)\b", raw, re.IGNORECASE)
+    if m_agy:
+        return m_agy.group(1).lower()
+    return default_model
+
+
+def _parse_iso_date(val: Any) -> Optional[date]:
+    s = str(val or "").strip()
+    if not s:
+        return None
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
+    if not m:
+        return None
+    try:
+        return date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+
+
+def _select_candidate_phase(
+    proj_data: Dict[str, Any],
+    today: date,
+    proj_used_week: int = 0,
+    cap_pct: int = 50,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Return (candidate_info, skip_reason).
+
+    Enforces strict prerequisite ordering (all prior phases must be `tamamlandi`).
+    If a phase's `planlanan_baslangic` is in the future, it can still start early
+    (`start_early`) when `erken_baslatma_engeli` is not True AND the project's
+    remaining weekly budget covers the phase's `claude_butce_payi_yuzde`.
+    """
+    kisitlar = proj_data.get("kisitlar") if isinstance(proj_data.get("kisitlar"), dict) else {}
+    if not bool(kisitlar.get("otomatik_tetikleme_uygun", False)):
+        return None, "otomatik_tetikleme_kapali"
+
+    fazlar = proj_data.get("fazlar")
+    if not isinstance(fazlar, list) or not fazlar:
+        return None, "faz_listesi_yok"
+
+    fazlar_sorted = sorted(
+        [f for f in fazlar if isinstance(f, dict)],
+        key=lambda x: int(x.get("faz_no") or 0),
+    )
+
+    # 1. Check interrupted phase (`kaldigi_yer.aktif == True`)
+    kaldigi = proj_data.get("kaldigi_yer") if isinstance(proj_data.get("kaldigi_yer"), dict) else {}
+    if bool(kaldigi.get("aktif")) and kaldigi.get("faz_no") is not None:
+        target_no = int(kaldigi.get("faz_no"))
+        for f in fazlar_sorted:
+            if int(f.get("faz_no") or 0) == target_no and str(f.get("durum") or "").lower() != "tamamlandi":
+                return {
+                    "mode": "resume",
+                    "phase": f,
+                    "session_id": str(kaldigi.get("claude_session_id") or "").strip() or None,
+                    "resume_note": str(kaldigi.get("siradaki_alt_gorev") or "").strip(),
+                }, ""
+
+    # 2. Find first non-completed phase and verify prerequisites + budget/early-start
+    for idx, f in enumerate(fazlar_sorted):
+        durum = str(f.get("durum") or "").strip().lower()
+        if durum == "tamamlandi":
+            continue
+        prior_incomplete = [
+            int(pf.get("faz_no") or 0)
+            for pf in fazlar_sorted[:idx]
+            if str(pf.get("durum") or "").strip().lower() != "tamamlandi"
+        ]
+        if prior_incomplete:
+            return None, f"onceki_faz_bitmedi:{prior_incomplete}"
+        if durum not in ("bekliyor", "aktif"):
+            return None, f"faz_{f.get('faz_no')}_durum_{durum}"
+
+        phase_est = int(f.get("claude_butce_payi_yuzde") or 0)
+        start_d = _parse_iso_date(f.get("planlanan_baslangic"))
+        mode = "start"
+        if start_d is not None and today < start_d:
+            if bool(f.get("erken_baslatma_engeli", False)):
+                return None, f"tarih_kilitli:{start_d.isoformat()}"
+            if (proj_used_week + phase_est) <= (cap_pct + ROUNDING_TOLERANCE_PCT):
+                mode = "start_early"
+            else:
+                return None, f"erken_butce_yetersiz:{proj_used_week}+{phase_est}>{cap_pct}"
+
+        return {
+            "mode": mode,
+            "phase": f,
+            "session_id": None,
+            "resume_note": "",
+        }, ""
+
+    return None, "tum_fazlar_tamamlandi"
+
+
+def _prune_stale_project_queue_entries(state_dir: Path, dry_run: bool = False) -> List[str]:
+    """Called ONLY after Gate 1 confirms zero `claude.exe -p` processes are running.
+
+    Removes orphaned `proje_kisitlari.json` / `AgentDispatch` entries from
+    `oncelik-kuyrugu.json` (e.g., left behind if the panel restarted mid-run).
+    """
+    q_path = state_dir / "oncelik-kuyrugu.json"
+    q = _read_json(q_path, [])
+    if isinstance(q, dict):
+        q = [q]
+    if not isinstance(q, list) or not q:
+        return []
+    kept: List[Any] = []
+    removed: List[str] = []
+    for item in q:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        ifn = str(item.get("FileName") or item.get("fileName") or "").strip().lower()
+        cat = str(item.get("Category") or item.get("JobType") or "").strip().lower()
+        mod = str(item.get("Model") or "").strip().lower()
+        if ifn == "proje_kisitlari.json" or (cat == "agentdispatch" and mod.startswith("claude:")):
+            removed.append(f"{item.get('Course')}|{item.get('FileName')}")
+            continue
+        kept.append(item)
+    if removed and not dry_run:
+        _write_json(q_path, kept)
+        _log_line(state_dir, f"[BAYAT_KUYRUK_TEMIZLENDI] Calisan claude.exe yok; bayat proje kuyruk kayitlari silindi: {removed}")
+    return removed
+
+
+def _is_course_in_queue(state_dir: Path, course: str) -> bool:
+    q = _read_json(state_dir / "oncelik-kuyrugu.json", [])
+    if isinstance(q, dict):
+        q = [q]
+    if not isinstance(q, list):
+        return False
+    c_low = course.lower()
+    for item in q:
+        if not isinstance(item, dict):
+            continue
+        ic = str(item.get("Course") or item.get("course") or "").strip().lower()
+        ifn = str(item.get("FileName") or item.get("fileName") or "").strip().lower()
+        cat = str(item.get("Category") or item.get("JobType") or "").strip().lower()
+        if ic == c_low and (ifn == "proje_kisitlari.json" or cat == "agentdispatch"):
+            return True
+    return False
+
+
+def _dispatch_phase(
+    *,
+    root_dir: Path,
+    state_dir: Path,
+    config_path: Optional[Path],
+    dashboard_url: str,
+    course: str,
+    proj_file: Path,
+    model: str,
+    phase: Dict[str, Any],
+    mode: str,
+    resume_note: str,
+    session_id: Optional[str] = None,
+) -> Tuple[bool, str]:
+    faz_no = phase.get("faz_no")
+    baslik = str(phase.get("baslik") or f"Faz {faz_no}")
+    ciktilar = phase.get("hedef_ciktilar") or []
+    ciktilar_txt = "\n".join(f"- {c}" for c in ciktilar) if isinstance(ciktilar, list) else ""
+    rel_proj = str(proj_file.relative_to(root_dir)).replace("\\", "/")
+
+    action_word = "KALDIGI YERDEN DEVAM ET" if mode == "resume" else "BASLAT VE TAMAMLA"
+    prompt = (
+        f"{course} Projesi — Faz {faz_no} ({baslik}) gorevini {action_word}.\n\n"
+        f"1. Once {proj_file} ve ayni klasordeki README.md / onceki faz dokumanlarini oku.\n"
+        f"2. `proje_kisitlari.json` icindeki tum ders materyali sadakati ve kota/sinir kurallarina %100 uy.\n"
+        + (f"3. Kaldigi yer notu: {resume_note}\n" if resume_note else "")
+        + (f"Hedef Ciktilar:\n{ciktilar_txt}\n\n" if ciktilar_txt else "\n")
+        + "Bitirdiginde `proje_kisitlari.json` icinde ilgili fazin `durum` alanini `tamamlandi` (yarida kaldiysa `kaldigi_yer.aktif=true` + ozet) olarak guncelle."
+    )
+
+    payload: Dict[str, Any] = {
+        "course": course,
+        "model": model,
+        "skill": f"{course.lower()}-proje-faz{faz_no}",
+        "notifyTelegram": True,
+        "noFallback": True,
+        "targetFiles": [rel_proj],
+        "prompt": prompt,
+    }
+    if mode == "resume" and session_id:
+        payload["conversationId"] = session_id
+
+    # Prefer live Dashboard API; fall back to local audit_api if Dashboard is offline
+    url = dashboard_url.rstrip("/") + "/api/actions/dispatch-agent"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if body.get("ok"):
+                return True, f"Dashboard FastLane jobId={body.get('jobId')} model={model}"
+            return False, str(body.get("message") or "Dashboard dispatch rejected")
+    except Exception:
+        code, data = audit_api.dispatch_agent_job(
+            root_dir,
+            state_dir,
+            config_path,
+            [course],
+            payload,
+        )
+        if 200 <= code < 300 and data.get("ok"):
+            return True, f"Local FastLane jobId={data.get('jobId')} model={model}"
+        return False, str(data.get("message") or f"Local dispatch failed (HTTP {code})")
+
+
+def run_project_loop(
+    *,
+    workspace_root: Path,
+    config_path: Optional[Path] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    root_dir = workspace_root.resolve()
+    cfg_p = config_path or (root_dir / ".agent" / "config" / "config.yaml")
+    cfg = action_router.load_yaml_file(cfg_p) if cfg_p.is_file() else {}
+    state_rel = str(cfg.get("state_dir") or ".agent/scripts")
+    state_dir = (root_dir / state_rel).resolve()
+    state_dir.mkdir(parents=True, exist_ok=True)
+
+    paths_cfg = cfg.get("paths") if isinstance(cfg.get("paths"), dict) else {}
+    models_cfg = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
+    dash_cfg = cfg.get("dashboard") if isinstance(cfg.get("dashboard"), dict) else {}
+    dashboard_url = f"http://{dash_cfg.get('host') or '127.0.0.1'}:{dash_cfg.get('port') or 8765}"
+    claude_exe_cfg = str(paths_cfg.get("claude_exe") or "auto")
+    default_proj_model = str(models_cfg.get("project_primary") or "claude:opus:medium").strip()
+
+    # Gate 1: Any active `claude.exe -p` process?
+    active_procs = _find_active_claude_print_processes()
+    if active_procs:
+        pids = [p.get("ProcessId") for p in active_procs]
+        _log_line(state_dir, f"[MESGUL] Aktif claude.exe -p sureci calisiyor (PID={pids}); yeni proje baslatilmadi.")
+        return {"ok": True, "action": "skipped_busy", "active_pids": pids}
+
+    # Gate 1b: No `claude.exe -p` is running -> prune any orphaned project queue entries
+    pruned_stale = _prune_stale_project_queue_entries(state_dir, dry_run=dry_run)
+
+    # Gate 2: Live 0-token Claude `/usage` check
+    usage = _get_live_claude_usage(state_dir, claude_exe_cfg=claude_exe_cfg)
+    if not usage.get("installed") or not usage.get("logged_in"):
+        _log_line(state_dir, "[CLAUDE_OTURUM_YOK] Claude Code oturumu kapali veya kurulu degil; atlandi.")
+        return {"ok": False, "action": "skipped_no_auth", "usage": usage}
+    if usage.get("paused"):
+        _log_line(state_dir, f"[CLAUDE_BEKLEME] Rate-limit bekleme aktif (↻ {usage.get('pause_until')}); atlandi.")
+        return {"ok": True, "action": "skipped_rate_limit", "usage": usage}
+
+    sess_rem = usage.get("session_remaining_pct")
+    week_rem = usage.get("weekly_remaining_pct")
+    week_used = usage.get("weekly_used_pct")
+    week_reset = str(usage.get("weekly_reset") or "").strip()
+
+    tracker_path = state_dir / "proje-kota-takibi.json"
+    tracker = _load_or_roll_budget_tracker(tracker_path, week_reset, week_used)
+    if not dry_run:
+        _write_json(tracker_path, tracker)
+
+    _log_line(
+        state_dir,
+        f"[KOTA] Claude /usage -> 5s kalan: %{sess_rem} | Haftalik kalan: %{week_rem} (kullanilan %{week_used}, reset: {week_reset or '?'})",
+    )
+
+    if sess_rem is not None and int(sess_rem) < MIN_SESSION_REMAINING_PCT:
+        _log_line(state_dir, f"[KOTA_DUSUK_5S] 5 saatlik kalan (%{sess_rem}) < %{MIN_SESSION_REMAINING_PCT}; atlandi.")
+        return {"ok": True, "action": "skipped_5h_floor", "usage": usage}
+    if week_rem is not None and int(week_rem) < MIN_WEEKLY_REMAINING_PCT:
+        _log_line(state_dir, f"[KOTA_DUSUK_HAFTALIK] Haftalik kalan (%{week_rem}) < %{MIN_WEEKLY_REMAINING_PCT}; atlandi.")
+        return {"ok": True, "action": "skipped_weekly_floor", "usage": usage}
+
+    # Gate 3: Scan all `*/04_Proje/proje_kisitlari.json`
+    today = date.today()
+    proj_files = sorted(root_dir.glob("*/04_Proje/proje_kisitlari.json"))
+    decisions: List[Dict[str, Any]] = []
+
+    for pf in proj_files:
+        pdata = _read_json(pf, None)
+        if not isinstance(pdata, dict):
+            continue
+        course = str(pdata.get("ders") or pf.parent.parent.name).strip()
+        if (not dry_run) and _is_course_in_queue(state_dir, course):
+            decisions.append({"course": course, "status": "skipped", "reason": "kuyrukta_zaten_var"})
+            continue
+
+        kisitlar = pdata.get("kisitlar") if isinstance(pdata.get("kisitlar"), dict) else {}
+        cap_pct = int(kisitlar.get("claude_proje_butce_esigi_yuzde") or 50)
+        proj_tracked = tracker.get("projects", {}).get(course, {})
+        proj_used_week = int(proj_tracked.get("weekly_used_pct") or 0)
+        if proj_used_week >= (cap_pct + ROUNDING_TOLERANCE_PCT):
+            decisions.append({
+                "course": course,
+                "status": "skipped",
+                "reason": f"proje_haftalik_butce_doldu:{proj_used_week}%/{cap_pct}%",
+            })
+            continue
+
+        cand, skip_reason = _select_candidate_phase(pdata, today, proj_used_week=proj_used_week, cap_pct=cap_pct)
+        if not cand:
+            decisions.append({"course": course, "status": "skipped", "reason": skip_reason})
+            continue
+
+        phase = cand["phase"]
+        model = _extract_primary_model(str(phase.get("atanan_model") or ""), default_proj_model)
+        if dry_run:
+            decisions.append({
+                "course": course,
+                "status": "would_dispatch",
+                "faz_no": phase.get("faz_no"),
+                "mode": cand["mode"],
+                "model": model,
+                "proj_used_week": proj_used_week,
+                "cap_pct": cap_pct,
+            })
+            continue
+
+        ok, detail = _dispatch_phase(
+            root_dir=root_dir,
+            state_dir=state_dir,
+            config_path=cfg_p if cfg_p.is_file() else None,
+            dashboard_url=dashboard_url,
+            course=course,
+            proj_file=pf,
+            model=model,
+            phase=phase,
+            mode=cand["mode"],
+            resume_note=cand["resume_note"],
+            session_id=cand.get("session_id"),
+        )
+        if ok:
+            # Mark phase active & record pre-run weekly % for accurate delta settlement
+            tracker["pending_run"] = {
+                "course": course,
+                "faz_no": phase.get("faz_no"),
+                "model": model,
+                "pre_weekly_used_pct": week_used,
+                "started_at": datetime.now().isoformat(),
+            }
+            _write_json(tracker_path, tracker)
+            _log_line(state_dir, f"[BASLATILDI] {course} Faz {phase.get('faz_no')} ({cand['mode']}) -> {detail}")
+            try:
+                notifier.dispatch_notification(
+                    config_path=str(cfg_p) if cfg_p.is_file() else None,
+                    state_dir_override=str(state_dir),
+                    event="project_loop_started",
+                    title=f"🚀 Otomatik Proje Başlatıldı ({course} Faz {phase.get('faz_no')})",
+                    message=(
+                        f"{phase.get('baslik')}\n"
+                        f"Model: {model} | Claude 5s kalan: %{sess_rem} · Haftalık kalan: %{week_rem}\n"
+                        f"{course} haftalık payı: %{proj_used_week} / %{cap_pct}"
+                    ),
+                    force=False,
+                )
+            except Exception:
+                pass
+            return {
+                "ok": True,
+                "action": "dispatched",
+                "course": course,
+                "faz_no": phase.get("faz_no"),
+                "model": model,
+                "detail": detail,
+            }
+        else:
+            _log_line(state_dir, f"[HATA] {course} Faz {phase.get('faz_no')} baslatilamadi: {detail}")
+            decisions.append({"course": course, "status": "error", "reason": detail})
+
+    _log_line(state_dir, f"[TAMAM] Tetiklenecek uygun faz yok -> {json.dumps(decisions, ensure_ascii=False)}")
+    return {"ok": True, "action": "dry_run" if dry_run else "idle", "decisions": decisions, "usage": usage}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Autonomous Claude Code Project Scheduler (ProjectLoop)")
+    parser.add_argument("--workspace", required=True, help="Workspace root directory")
+    parser.add_argument("--config", default=None, help="Optional config.yaml path")
+    parser.add_argument("--dry-run", action="store_true", help="Evaluate gates and print decisions without dispatching")
+    args = parser.parse_args()
+
+    res = run_project_loop(
+        workspace_root=Path(args.workspace),
+        config_path=Path(args.config) if args.config else None,
+        dry_run=bool(args.dry_run),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
