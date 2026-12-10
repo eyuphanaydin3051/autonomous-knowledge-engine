@@ -34,7 +34,66 @@ autonomous-knowledge-engine/
 - **Skills & Exam Packager (`core/skills-core/`, `exam-pack.py`)**: Houses portable academic skills (`summary-notes`, `problem-solver`, `latex-formatter`, `visual-latex-fix`, `spreadsheet-audit-fix`, etc.) and `exam-pack.py`, which mechanically assembles checked study units into a single LaTeX exam study package PDF.
 - **Profiles (`profiles/`)**: Decouples institutional/domain conventions from `core/`. Start from `profiles/example-academic/` or place private customizations in `profiles/local-custom/` (git-ignored).
 - **Dashboard (`core/dashboard/`)**: Serves a local status UI (`dashboard.host:port` in `config.yaml`) with queue controls, staging approval & Git rollback, human review queue, FTS5 global search, analytics charts, `-DryRun` preview, quiet-hours notifications (`telegram`/`discord`/`ntfy`), and targeted TikZ/Excel repair triggers.
-- **Integrations (`core/integrations/telegram/`)**: Optional private-chat-only Telegram bot (`TELEGRAM_ALLOWED_USER_ID` gated, hibernate stale-command guard, 0-token commands `/durum`/`/son`/`/kuyruk`/`/onaylar`/`/gece_baslat`, inline approval keyboards, <=50 MB file ingestion, and Before/After PNG proof delivery).
+- **Integrations (`core/integrations/telegram/`)**: Optional private-chat-only Telegram bot (`TELEGRAM_ALLOWED_USER_ID` gated, hibernate stale-command guard, 0-token commands `/durum`/`/son`/`/kuyruk`/`/onaylar`/`/gece_baslat`/`/kota`, inline approval keyboards, <=50 MB file ingestion, and Before/After PNG proof delivery). `action_router.py` is a 3-way intent router (search & read / approved agent dispatch / command catalog); `dev_sessions.py` runs two-way maintenance sessions with delayed self-restart; `tg_formatter.py` keeps replies Telegram-safe (no raw LaTeX).
+
+### Key Modules (current)
+
+| Module | Role |
+| :--- | :--- |
+| `core/orchestrator/watcher.ps1` | Main engine: `NewFileWatch`, `NightPipeline`, `DailyAudit`, `TerminologyAudit`, model chain with `claude:` routing |
+| `core/orchestrator/project_scheduler.py` | Hourly project-phase scheduler (`ProjectLoop`) with a real Claude `/usage` quota gate |
+| `core/orchestrator/terminology_verifier.py` | 0-token terminology scan/apply engine (`scan`, `apply`, `status`, `verify-plan`, `verify-apply`) |
+| `core/orchestrator/wifi-reconnect.ps1` | Silent Wi-Fi reconnect to saved profiles (strongest signal first) |
+| `core/dashboard/server.py` + `audit_api.py` | Panel API: status, sessions (agy `.db` and Claude `.jsonl` transcripts), audit registry, `POST /api/actions/dispatch-agent` |
+| `core/dashboard/index.html` + `app.js` + `styles.css` | 6-tab panel UI with source/engine badges in session history |
+| `core/integrations/telegram/*` | Bot, intent router, dev sessions, formatter |
+
+---
+
+## Dual-Engine Model Routing (agy + Claude Code)
+
+AKE drives two isolated CLI engines so their quotas never drain each other:
+
+- **`agy`** handles homework, topic notes, LaTeX compilation, night audits, terminology checks and automation maintenance.
+- **Claude Code (`claude.exe`)** handles project phases and project report audits. A model spec of the form `claude:<model>:<effort>` (e.g. `claude:opus:medium`) in `config.yaml → models.*` makes `watcher.ps1`, `audit_api.py` and the Telegram router run `claude -p ... --model <m> --effort <e> --output-format json`, parse `session_id` / `result` / `is_error`, and record `claude --resume <id>` in `oturumlar.json`.
+- A Claude rate/usage-limit error writes `.claude-quota-pause.json` (20 min) and the chain falls back to the next model.
+
+## Project Scheduler (`ProjectLoop`)
+
+`project_scheduler.py` runs hourly from a scheduled task and drives every `<WORKSPACE_ROOT>/*/04_Proje/proje_kisitlari.json`:
+
+1. **Single-job lock:** skips if a headless `claude.exe -p` project job is already running.
+2. **Real quota gate (0 tokens):** reads `claude -p "/usage"` (`Current session: N% used`, `Current week (all models): N% used`, reset times). Stops below the 5-hour / weekly safety floors. When called from Git Bash, set `MSYS_NO_PATHCONV=1` so `/usage` is not rewritten into a path.
+3. **Per-project weekly budget:** the before/after weekly-% delta of each run is booked in `proje-kota-takibi.json` and compared with `kisitlar.claude_proje_butce_esigi_yuzde`; the ledger resets when the weekly reset time changes. Deltas include any other Claude usage in the same window, so a +2% rounding tolerance is applied.
+4. **Strict phase order:** a phase starts only when every earlier phase is `tamamlandi`. A phase whose `planlanan_baslangic` is in the future starts early (`start_early`) if the remaining project budget covers its `claude_butce_payi_yuzde` and `erken_baslatma_engeli` is not set. `kaldigi_yer.aktif: true` resumes the interrupted phase with `claude --resume`.
+5. **Dispatch:** phases are sent to `POST /api/actions/dispatch-agent` (falls back to the local `audit_api` if the panel is offline) with Telegram notifications on start, skip and completion.
+
+`proje_kisitlari.json` (schema 2.0) essentials:
+
+```json
+{
+  "ders": "XX_101",
+  "kisitlar": { "otomatik_tetikleme_uygun": true, "claude_proje_butce_esigi_yuzde": 25 },
+  "kaldigi_yer": { "aktif": false, "faz_no": 2, "claude_session_id": null, "siradaki_alt_gorev": "..." },
+  "fazlar": [
+    { "faz_no": 1, "durum": "tamamlandi", "planlanan_baslangic": "2026-01-01", "claude_butce_payi_yuzde": 4, "atanan_model": "claude:opus:medium" },
+    { "faz_no": 2, "durum": "bekliyor", "planlanan_baslangic": "2026-01-08", "claude_butce_payi_yuzde": 6, "erken_baslatma_engeli": false }
+  ]
+}
+```
+
+> **Phase status contract:** `durum` takes only `bekliyor`, `aktif` or `tamamlandi`. The scheduler treats `aktif` as "a job is running now" and will not start that phase. An agent that finishes a phase must set the **next** phase to `bekliyor`, never `aktif`.
+
+## Profile Data (kept out of core)
+
+Course IDs, course-specific skill routing and institution words live in the private profile, never in `core/` (the privacy gate rejects them):
+
+| Profile file / key | Used by |
+| :--- | :--- |
+| `workspace.json → courses` | Dashboard course list, Telegram course pickers (`_profile_courses()`) |
+| `workspace.json → course_skill_rules` | Telegram skill routing: `[{ "course": "XX_101", "skill": "...", "keywords": ["rapor"], "match_digits": false }]` (first match wins) |
+| `terminology-rules.json → skip_paren_words` | Extra parenthetical words ignored by `terminology_verifier.py` |
+| `AKE_CONFIG`, `AKE_WORKSPACE_ROOT` env | Set by `bot.py` from `--config`; used for workspace paths in prompts and restart scripts |
 
 ---
 
