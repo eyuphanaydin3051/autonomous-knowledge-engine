@@ -35,6 +35,10 @@ deadlines.json
 .running.lock
 .pause.lock
 .gemini-quota-pause.json
+.claude-quota-pause.json
+
+# Local sandbox workspace
+workspace/
 
 # Python & local databases
 __pycache__/
