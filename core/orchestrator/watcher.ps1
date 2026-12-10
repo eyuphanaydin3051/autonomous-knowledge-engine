@@ -94,6 +94,12 @@ if ($null -ne $Cfg.Scheduler.NightMinWeeklyLimitPct) {
 }
 if ($NightMinWeeklyLimitPct -lt 0) { $NightMinWeeklyLimitPct = 0 }
 if ($NightMinWeeklyLimitPct -gt 100) { $NightMinWeeklyLimitPct = 100 }
+# Night audit is report-only by default: findings are written to the audit report with a suggested
+# owner model; files are never changed at night (the user hands each item to the right model).
+$NightReportOnly = $true
+foreach ($nroVal in @($Cfg.Scheduler.NightReportOnly, $Cfg.Scheduler.night_report_only)) {
+    if ($null -ne $nroVal) { $NightReportOnly = -not ("$nroVal" -match '^(?i)(false|0|no|hayir)$'); break }
+}
 $MaxArchiveDepth  = 2
 
 $script:FileStatusMap         = [ordered]@{}
@@ -2901,7 +2907,7 @@ Gorevin (ONCELIK SIRASIYLA):
    - latex-formatter: hyperref/lmodern/\renewcommand{\familydefault}{\sfdefault}/\sffamily/\tableofcontents eksigi, fazladan 'Ana Baslik Haritasi' tekrari, eksik TAMAMLANDI etiketi, eksik PDF veya artan gecici dosya var mi?
 3. Bulgularini $reportPath dosyasina iki net bolum halinde yaz:
    - ## Kontrolden Sorunsuz Gecen Dosyalar (her dosya adi + neden gectigi)
-   - ## Revize Gerektiren Dosyalar (sorunlu dosya yoksa 'Yok' yaz; varsa her dosya icin tam dosya yolu + yapilacak duzeltmeyi net yaz)
+   - ## Revize Gerektiren Dosyalar (sorunlu dosya yoksa 'Yok' yaz; varsa her dosya icin tam dosya yolu + yapilacak duzeltmeyi net yaz + "Onerilen model:" satiri: konu anlatimi/odev/LaTeX/diyagram icin agy (Neon veya Hydrogen), proje klasoru (04_Proje) dosyalari icin Claude Opus)
 4. Eger hicbir sorun yoksa raporun en sonuna <!-- SORUN_YOK --> ekle; duzeltme gereken maddeler varsa raporun en sonuna <!-- DENETIM_TAMAMLANDI --> ekle. Bu asamada dosyalari duzeltme, sadece denetim raporunu olustur.
 "@
 
@@ -2928,7 +2934,11 @@ Gorevin (ONCELIK SIRASIYLA):
                 if ($ri.ReportPath -match "^(PROJE|RAPOR|CARBON_RAPOR_DENETIM|ODEV|ODEV_VEYA_PROJE):\s*(.+)$") {
                     $kind  = $matches[1]
                     $hedef = $matches[2].Trim()
-                    $rpPrompt = "Daha once son yedek model ile cozulen/uretilen '$hedef' ciktisini ilgili dersin 02_Odev_Cozumleri ve 03_LaTeX_Kaynaklari klasorlerinde bul, tum hesaplamalari/formulleri/rapor mizanpajini/sonuclari dogrula, hata varsa duzelt ve PDF'i guncelle."
+                    $rpPrompt = if ($NightReportOnly) {
+                        "Daha once son yedek model ile cozulen/uretilen '$hedef' ciktisini ilgili dersin 02_Odev_Cozumleri ve 03_LaTeX_Kaynaklari klasorlerinde bul, tum hesaplamalari/formulleri/rapor mizanpajini/sonuclari dogrula. DOSYALARI DEGISTIRME: bulgulari (dosya, sorun, onerilen model) $reportPath dosyasinin sonuna 'Tekrar Dogrulama Bulgulari' basligiyla ekle."
+                    } else {
+                        "Daha once son yedek model ile cozulen/uretilen '$hedef' ciktisini ilgili dersin 02_Odev_Cozumleri ve 03_LaTeX_Kaynaklari klasorlerinde bul, tum hesaplamalari/formulleri/rapor mizanpajini/sonuclari dogrula, hata varsa duzelt ve PDF'i guncelle."
+                    }
                     $doneRetry = if ($kind -in @("PROJE", "RAPOR", "CARBON_RAPOR_DENETIM")) {
                         Invoke-ReportAuditCarbonAgy $rpPrompt "Tekrar Dogrulama ($kind - $($ri.AddedAt))"
                     } else {
@@ -2936,7 +2946,11 @@ Gorevin (ONCELIK SIRASIYLA):
                     }
                     if (-not $doneRetry) { $remainingRetry += $ri }
                 } elseif (Test-Path -LiteralPath $ri.ReportPath) {
-                    $rpPrompt = "Onceki gece denetim raporu ($($ri.ReportPath)) kapsamindaki tum .md ve .tex dosyalarini — OZELLIKLE DIYAGRAM VE GRAFLARI — tekrar denetle, eksik/hata varsa duzelt ve rapor sonuna <!-- TEKRAR_DENETIM_TAMAM --> ekle."
+                    $rpPrompt = if ($NightReportOnly) {
+                        "Onceki gece denetim raporu ($($ri.ReportPath)) kapsamindaki tum .md ve .tex dosyalarini — OZELLIKLE DIYAGRAM VE GRAFLARI — tekrar denetle. DOSYALARI DEGISTIRME: bulgulari (dosya, sorun, onerilen model) $reportPath sonuna ekle ve rapor sonuna <!-- TEKRAR_DENETIM_TAMAM --> ekle."
+                    } else {
+                        "Onceki gece denetim raporu ($($ri.ReportPath)) kapsamindaki tum .md ve .tex dosyalarini — OZELLIKLE DIYAGRAM VE GRAFLARI — tekrar denetle, eksik/hata varsa duzelt ve rapor sonuna <!-- TEKRAR_DENETIM_TAMAM --> ekle."
+                    }
                     if (-not (Invoke-AuditBrainAgy $rpPrompt "Tekrar Denetim ($($ri.AddedAt))")) {
                         $remainingRetry += $ri
                     }
@@ -2951,14 +2965,19 @@ Gorevin (ONCELIK SIRASIYLA):
     }
 
     $fixApplied = $false
-    if ($needsRevision -and (-not (Test-PauseRequested))) {
+    if ($needsRevision -and $NightReportOnly) {
+        Write-Log "[DENETIM_RAPOR_MODU] Duzeltme yapilmadi; revize maddeleri rapora yazildi, devir kullanicida: $reportPath"
+    }
+    if ($needsRevision -and (-not $NightReportOnly) -and (-not (Test-PauseRequested))) {
         $fixPrompt = "Denetim raporu hazir: $reportPath. Rapordaki 'Revize Gerektiren Dosyalar' altindaki tum maddeleri ilgili .md ve .tex dosyalarinda yuksek kaliteyle duzelt. 1. ONCELIK: Bozuk, yanlis yonlu, dugum/etiket hatali, ust uste binen veya islevsiz TikZ/PGFPlots diyagramlarini ve graflarini duzgun ve fiziksel olarak dogru ciz; ardindan eksik icerik ve formulleri tamamla. Duzeltmeler bitince raporun sonuna <!-- DUZELTME_UYGULANDI --> ekle. PDF derlemesini bir sonraki adim yapacak."
         $fixApplied = Invoke-AuditBrainAgy $fixPrompt "Gece Cerrahi Duzeltme ($dateTag)" $reportPath
     }
 
     if (Test-PauseRequested) { return }
 
-    $compileStepText = if ($needsRevision -and $fixApplied) {
+    $compileStepText = if ($needsRevision -and $NightReportOnly) {
+        "1. Gece denetimi RAPOR MODUNDA: hicbir .md/.tex/.py dosyasini degistirme veya yeniden derleme; $reportPath icindeki 'Revize Gerektiren Dosyalar' maddelerini (onerilen modelleriyle) gunluk ozete aynen tasi ve dogrudan 2. adima gec."
+    } elseif ($needsRevision -and $fixApplied) {
         "1. ONCE $reportPath icinde duzeltilen tum .tex dosyalarini '$SkillLatexPath' kurallarina gore pdflatex ile 2 kez derleyip guncel .pdf uret, gecici dosyalari (.aux, .log, .out, .toc) sil ve raporun sonuna <!-- REVIZYON_TAMAMLANDI --> ekle."
     } elseif ($needsRevision) {
         "1. Duzeltme adimi basarisiz oldugu icin <!-- REVIZYON_TAMAMLANDI --> EKLEME; yalnizca mevcut durumla 2. adima gec."
@@ -2977,16 +2996,16 @@ $compileStepText
    - Raporda su bolumler mutlaka olsun:
      a) Gunluk Genel Ozet (Tarih: $dateTag, toplam islenen dosya sayisi, kullanilan modeller, islem sureleri)
      b) Ders Bazli Yapilan Islemler ve Olusturulan Dosyalar ($coursesText ayri ayri)
-     c) Gece Sonu Denetim ve Revizyon Sonuclari
+     c) Gece Sonu Denetim ve Revizyon Sonuclari (rapor modunda: "Devredilecek Duzeltmeler" tablosu — dosya, sorun, onerilen model)
    - $ScriptDir icinde pdflatex ile art arda 2 kez derle, olusan PDF dosyasini '$summaryPdf' yoluna tasi ve $ScriptDir icindeki gecici .aux, .log, .out, .toc ve .tex dosyalarini temizle.
 "@
 
     Write-Stage 5 5 85 "Günlük Özet PDF Derleme" "Denetim sonuçları ve Günlük Özet PDF ($dateTag) derleniyor..."
     $sumOk = Invoke-HydrogenStandardAgy $summaryPrompt "Gece PDF Derleme + Gunluk Ozet ($dateTag)" 25
 
-    if ($auditOk -and ((-not $needsRevision) -or $fixApplied)) {
+    if ($auditOk -and ((-not $needsRevision) -or $fixApplied -or $NightReportOnly)) {
         $auditModelUsed = if ($Cfg.Models.AuditPrimary) { [string]$Cfg.Models.AuditPrimary } else { "gemini-4-neon-medium" }
-        $auditResTag = if ($needsRevision -and $fixApplied) { "fixed" } else { "passed" }
+        $auditResTag = if ($needsRevision -and $fixApplied) { "fixed" } elseif ($needsRevision) { "reported" } else { "passed" }
         Update-AuditRegistryAfterRun -Registry $auditRegistry -AuditedPaths $allAuditTargets -ModelName $auditModelUsed -ResultStatus $auditResTag
         foreach ($tf in $diagramScanFiles) {
             if (Test-Path -LiteralPath $tf.FullName) {

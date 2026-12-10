@@ -342,6 +342,7 @@ print(json.dumps(out, ensure_ascii=True))
         WakeWindowEndMin       = if ($null -ne $schedCfg.wake_window_end_min) { [int]$schedCfg.wake_window_end_min } else { 550 }
         LockTtlMinutes         = if ($null -ne $schedCfg.lock_ttl_minutes) { [int]$schedCfg.lock_ttl_minutes } else { 120 }
         NightMinWeeklyLimitPct = if ($null -ne $schedCfg.night_min_weekly_limit_pct) { [int]$schedCfg.night_min_weekly_limit_pct } else { 0 }
+        NightReportOnly = if ($null -ne $schedCfg.night_report_only) { -not ("$($schedCfg.night_report_only)" -match '^(?i)(false|0|no|hayir)$') } else { $true }
     }
 
     $dashboardObj = [PSCustomObject]@{

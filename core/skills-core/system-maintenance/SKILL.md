@@ -77,6 +77,7 @@ Get-Content "<STATE_DIR>\canli-hata.log"
 15. **İlerleme Bekçisi:** Proje işleri sabit süreyle kesilmez; `_ProjectJobWatchdog` 15. dakikadan itibaren her 10 dakikada kayıt büyümesi, döngü, hata zinciri ve kota farkına bakar, kararsız durumda ucuz bir agy modeline sorar, 3 saatlik mutlak sınır uygular. Kararlar `proje-bekci.log` dosyasındadır.
 12. **Bayat Kuyruk Kaydı:** `oncelik-kuyrugu.json` içinde sahibi olan süreç ölmüş bir `AgentDispatch` kaydı varsa zamanlayıcı o projeyi `kuyrukta_zaten_var` diye atlar; kayıt temizlenmelidir.
 13. **Panel Yeniden Başlatma Kuralı:** Bir ajan işi (`claude.exe -p`) sürerken panel sunucusu yeniden başlatılırsa işi bekleyen iş parçacığı ölür ve oturum `oturumlar.json`'a yazılmaz. Panel yalnızca çalışan iş yokken yeniden başlatılır.
+16. **Gece Denetimi Rapor Modu:** `scheduler.night_report_only` (varsayılan `true`) açıkken `NightPipeline`/`DailyAudit` ve profil proje rapor denetimi dosyalara dokunmaz; revize maddeleri "Önerilen model" satırıyla rapora ve günlük özete yazılır, kayıt defterinde `reported` olarak işaretlenir. Düzeltmeyi kullanıcı ilgili modele devreder. Terminoloji denetimi bu kuralın dışındadır (0-token, kural tabanlı, `verify-apply` ile geri alınabilir).
 14. **Profil Verisi Çekirdekte Tutulmaz:** Ders kodları, ders→beceri eşlemeleri (`workspace.json → course_skill_rules`), kurum adları ve yerel yollar `core/` içine yazılmaz; ön-commit gizlilik kapısı (`scripts/privacy-scan.py`) bunları reddeder.
 
 ---
