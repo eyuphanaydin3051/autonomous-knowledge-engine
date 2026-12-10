@@ -42,6 +42,46 @@ function Resolve-AkeToolExecutable {
     return ""
 }
 
+function Resolve-AkePythonExecutable {
+    foreach ($cmdName in @("python", "python3")) {
+        $cmds = @(Get-Command $cmdName -All -ErrorAction SilentlyContinue)
+        foreach ($c in $cmds) {
+            if (-not $c -or -not $c.Source) { continue }
+            if ($c.Source -match "\\Microsoft\\WindowsApps\\python[^\\]*\.exe$") { continue }
+            if (Test-Path -LiteralPath $c.Source) {
+                return $c.Source
+            }
+        }
+    }
+
+    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+    if ($pyLauncher -and $pyLauncher.Source) {
+        try {
+            $detected = & $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($detected)) {
+                $detPath = ($detected | Select-Object -First 1).Trim()
+                if (Test-Path -LiteralPath $detPath) {
+                    return $detPath
+                }
+            }
+        } catch { }
+    }
+
+    $candidateGlobs = @(
+        "$env:LOCALAPPDATA\Programs\Python\Python*\python.exe",
+        "C:\Program Files\Python*\python.exe",
+        "C:\Python*\python.exe"
+    )
+    foreach ($glob in $candidateGlobs) {
+        $matched = Get-ChildItem -Path $glob -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+        if ($matched -and (Test-Path -LiteralPath $matched.FullName)) {
+            return $matched.FullName
+        }
+    }
+
+    return ""
+}
+
 function Get-AkeConfig {
     param(
         [string]$ConfigPath = ""
@@ -207,12 +247,9 @@ out = {
 print(json.dumps(out, ensure_ascii=True))
 '@
 
-    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $pyCmd) {
-        $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue
-    }
-    if (-not $pyCmd) {
-        throw "Python executable not found in PATH; required to load config."
+    $pyExe = Resolve-AkePythonExecutable
+    if ([string]::IsNullOrWhiteSpace($pyExe)) {
+        throw "Python executable not found (WindowsApps Store stub ignored); required to load config."
     }
 
     $prevUtf8 = $env:PYTHONUTF8
@@ -221,7 +258,7 @@ print(json.dumps(out, ensure_ascii=True))
         $env:PYTHONUTF8 = "1"
         $env:PYTHONIOENCODING = "utf-8"
         $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($pyScript))
-        $jsonOut = & $pyCmd.Source -c "import base64,sys;b=sys.argv.pop(1);exec(base64.b64decode(b).decode('utf-8'))" $b64 $resolvedCfgPath $coreRoot
+        $jsonOut = & $pyExe -c "import base64,sys;b=sys.argv.pop(1);exec(base64.b64decode(b).decode('utf-8'))" $b64 $resolvedCfgPath $coreRoot
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($jsonOut)) {
             throw "Failed to parse configuration file: $resolvedCfgPath"
         }
@@ -240,6 +277,13 @@ print(json.dumps(out, ensure_ascii=True))
     $agyExe = Resolve-AkeToolExecutable -ConfiguredValue $pathsCfg.agy_exe `
         -CommandNames @("agy", "agy.exe") `
         -CandidatePaths @("$env:LOCALAPPDATA\agy\bin\agy.exe")
+
+    $claudeExe = Resolve-AkeToolExecutable -ConfiguredValue $pathsCfg.claude_exe `
+        -CommandNames @("claude", "claude.exe") `
+        -CandidatePaths @(
+            "$env:USERPROFILE\.local\bin\claude.exe",
+            "$env:LOCALAPPDATA\Programs\claude\claude.exe"
+        )
 
     $markItDownExe = Resolve-AkeToolExecutable -ConfiguredValue $pathsCfg.markitdown_exe `
         -CommandNames @("markitdown", "markitdown.exe") `
@@ -294,9 +338,10 @@ print(json.dumps(out, ensure_ascii=True))
         SyncStabilitySeconds = if ($null -ne $schedCfg.sync_stability_seconds) { [int]$schedCfg.sync_stability_seconds } else { 4 }
         SleepWindowStartMin  = if ($null -ne $schedCfg.sleep_window_start_min) { [int]$schedCfg.sleep_window_start_min } else { 50 }
         SleepWindowEndMin    = if ($null -ne $schedCfg.sleep_window_end_min) { [int]$schedCfg.sleep_window_end_min } else { 180 }
-        WakeWindowStartMin   = if ($null -ne $schedCfg.wake_window_start_min) { [int]$schedCfg.wake_window_start_min } else { 535 }
-        WakeWindowEndMin     = if ($null -ne $schedCfg.wake_window_end_min) { [int]$schedCfg.wake_window_end_min } else { 550 }
-        LockTtlMinutes       = if ($null -ne $schedCfg.lock_ttl_minutes) { [int]$schedCfg.lock_ttl_minutes } else { 120 }
+        WakeWindowStartMin     = if ($null -ne $schedCfg.wake_window_start_min) { [int]$schedCfg.wake_window_start_min } else { 535 }
+        WakeWindowEndMin       = if ($null -ne $schedCfg.wake_window_end_min) { [int]$schedCfg.wake_window_end_min } else { 550 }
+        LockTtlMinutes         = if ($null -ne $schedCfg.lock_ttl_minutes) { [int]$schedCfg.lock_ttl_minutes } else { 120 }
+        NightMinWeeklyLimitPct = if ($null -ne $schedCfg.night_min_weekly_limit_pct) { [int]$schedCfg.night_min_weekly_limit_pct } else { 0 }
     }
 
     $dashboardObj = [PSCustomObject]@{
@@ -316,7 +361,9 @@ print(json.dumps(out, ensure_ascii=True))
         WorkspaceFile = [string]$parsed.workspace_file
         Workspace     = $parsed.workspace
         Paths         = [PSCustomObject]@{
+            PythonExe     = $pyExe
             AgyExe        = $agyExe
+            ClaudeExe     = $claudeExe
             MarkItDownExe = $markItDownExe
             PdflatexExe   = $pdflatexExe
             SevenZipExe   = $sevenZipExe

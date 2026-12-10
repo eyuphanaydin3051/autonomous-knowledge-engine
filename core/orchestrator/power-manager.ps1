@@ -12,6 +12,8 @@ param(
 
 $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "config-loader.ps1")
+$WifiReconnectPs1 = Join-Path $PSScriptRoot "wifi-reconnect.ps1"
+if (Test-Path -LiteralPath $WifiReconnectPs1) { . $WifiReconnectPs1 }
 
 $Cfg        = Get-AkeConfig -ConfigPath $ConfigPath
 $RootDir    = $Cfg.WorkspaceRoot
@@ -200,7 +202,11 @@ if ($Action -eq "Wake") {
 
     [void][AkePowerHelper]::SetThreadExecutionState([uint32]0x80000001)
 
-    Start-Sleep -Seconds 15
+    Start-Sleep -Seconds 5
+    if (Get-Command Ensure-AkeWifiConnected -ErrorAction SilentlyContinue) {
+        [void](Ensure-AkeWifiConnected -LogFile $LogFile -LockDir $ScriptDir -QuietWhenOnline)
+    }
+    Start-Sleep -Seconds 10
     if (Test-Path -LiteralPath $WatcherPs1) {
         $winMin = $Cfg.Scheduler.WindowMinutes
         & powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $WatcherPs1 -ConfigPath $Cfg.ConfigPath -Mode NewFileWatch -WindowMinutes $winMin

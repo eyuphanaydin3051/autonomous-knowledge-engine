@@ -5,12 +5,14 @@
 param(
     [string]$ConfigPath = "",
 
-    [ValidateSet("CourseLoop", "HomeworkLoop", "NewFileWatch", "DailyAudit", "Organize", "NightPipeline", "QuotaProbe")]
+    [ValidateSet("CourseLoop", "HomeworkLoop", "NewFileWatch", "DailyAudit", "Organize", "NightPipeline", "QuotaProbe", "TerminologyAudit")]
     [string]$Mode = "NewFileWatch",
 
     [string]$Course = "",
 
     [int]$WindowMinutes = 45,
+
+    [string[]]$TargetFiles = @(),
 
     [switch]$VerifySync,
 
@@ -23,6 +25,8 @@ $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "config-loader.ps1")
 . (Join-Path $PSScriptRoot "security-isolation.ps1")
 . (Join-Path $PSScriptRoot "notifications-telemetry.ps1")
+$WifiReconnectPs1 = Join-Path $PSScriptRoot "wifi-reconnect.ps1"
+if (Test-Path -LiteralPath $WifiReconnectPs1) { . $WifiReconnectPs1 }
 
 $Cfg = Get-AkeConfig -ConfigPath $ConfigPath
 $Ws  = $Cfg.Workspace
@@ -47,10 +51,19 @@ $FileStatusesFile  = Join-Path $ScriptDir "dosya-durumlari.json"
 $SessionsFile      = Join-Path $ScriptDir "oturumlar.json"
 $TriageLogFile     = Join-Path $ScriptDir "triyaj-kayitlari.json"
 $GeminiPauseFile   = Join-Path $ScriptDir ".gemini-quota-pause.json"
+$ClaudePauseFile   = Join-Path $ScriptDir ".claude-quota-pause.json"
 $AuditRetryFile    = Join-Path $ScriptDir "tekrar-denetim-kuyrugu.json"
-$LiveStateFile     = Join-Path $ScriptDir "canli-durum.json"
+$AuditRegistryFile   = Join-Path $ScriptDir "audit-registry.json"
+$LiveStateFile       = Join-Path $ScriptDir "canli-durum.json"
+$TermRulesFile       = Join-Path $RootDir ".agent\config\terminology-rules.json"
+$TermStateFile       = Join-Path $ScriptDir "terminology-registry.json"
+$TermQueueFile       = Join-Path $ScriptDir "terminology-queue.json"
+$TermPromptItemsFile = Join-Path $ScriptDir "terminology-prompt-items.json"
+$TermDecisionsFile   = Join-Path $ScriptDir "terminology-decisions.json"
+$TermVerifierPy      = Join-Path $PSScriptRoot "terminology_verifier.py"
 
 $AgyExe        = $Cfg.Paths.AgyExe
+$ClaudeExe     = $Cfg.Paths.ClaudeExe
 $MarkItDownExe = $Cfg.Paths.MarkItDownExe
 $PdflatexExe   = if ($Cfg.Paths.PdflatexExe) { $Cfg.Paths.PdflatexExe } else { "pdflatex" }
 $MatlabExe     = $Cfg.Paths.MatlabExe
@@ -73,6 +86,14 @@ if ($null -ne $Cfg.Scheduler.SyncStabilitySeconds) {
 }
 if ($SyncStabilitySec -lt 1) { $SyncStabilitySec = 1 }
 if ($SyncStabilitySec -gt 15) { $SyncStabilitySec = 15 }
+$NightMinWeeklyLimitPct = 0
+if ($null -ne $Cfg.Scheduler.NightMinWeeklyLimitPct) {
+    $NightMinWeeklyLimitPct = [int]$Cfg.Scheduler.NightMinWeeklyLimitPct
+} elseif ($null -ne $Cfg.Scheduler.night_min_weekly_limit_pct) {
+    $NightMinWeeklyLimitPct = [int]$Cfg.Scheduler.night_min_weekly_limit_pct
+}
+if ($NightMinWeeklyLimitPct -lt 0) { $NightMinWeeklyLimitPct = 0 }
+if ($NightMinWeeklyLimitPct -gt 100) { $NightMinWeeklyLimitPct = 100 }
 $MaxArchiveDepth  = 2
 
 $script:FileStatusMap         = [ordered]@{}
@@ -465,8 +486,15 @@ function Test-InternetConnection {
 }
 
 function Wait-ForInternet([int]$MaxChecks = 3, [int]$DelaySec = 30) {
+    $hasWifiHelper = [bool](Get-Command Ensure-AkeWifiConnected -ErrorAction SilentlyContinue)
+    $midCheck = if ($MaxChecks -ge 4) { [int][math]::Ceiling($MaxChecks / 2) } else { 0 }
     for ($i = 1; $i -le $MaxChecks; $i++) {
         if (Test-InternetConnection) { return $true }
+        if ($hasWifiHelper -and (($i -eq 1) -or ($midCheck -gt 1 -and $i -eq $midCheck))) {
+            if (Ensure-AkeWifiConnected -LogFile $LogFile -LockDir $ScriptDir -QuietWhenOnline) {
+                return $true
+            }
+        }
         Write-Log "[BAGLANTI_BEKLEME] Internet kesildi, bekleniyor ($i/$MaxChecks)..."
         Start-Sleep -Seconds $DelaySec
     }
@@ -503,15 +531,85 @@ function Get-LastSessionId([string]$TargetDesc, [string]$Model) {
     return $null
 }
 
+function Parse-ModelSpec([string]$ModelSpec) {
+    $raw = if ($ModelSpec) { $ModelSpec.Trim() } else { "" }
+    if ($raw -match '^claude:([^:]+)(?::([^:]+))?$') {
+        $mName = $matches[1].Trim()
+        $mEffort = if ($matches[2]) { $matches[2].Trim() } else { "" }
+        return [PSCustomObject]@{
+            Provider     = "claude"
+            Model        = $mName
+            Effort       = $mEffort
+            Raw          = $raw
+            ResumePrefix = "claude --resume"
+        }
+    }
+    if ($raw -match '^agy:(.+)$') {
+        $mName = $matches[1].Trim()
+        return [PSCustomObject]@{
+            Provider     = "agy"
+            Model        = $mName
+            Effort       = ""
+            Raw          = $raw
+            ResumePrefix = "agy --conversation"
+        }
+    }
+    return [PSCustomObject]@{
+        Provider     = "agy"
+        Model        = $raw
+        Effort       = ""
+        Raw          = $raw
+        ResumePrefix = "agy --conversation"
+    }
+}
+
+function Test-ClaudeQuotaPaused {
+    if (-not (Test-Path -LiteralPath $ClaudePauseFile)) { return $false }
+    try {
+        $raw = Get-Content -LiteralPath $ClaudePauseFile -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
+        $d = $raw | ConvertFrom-Json
+        if ($d.retry_after) {
+            $until = [datetime]::Parse([string]$d.retry_after)
+            if ((Get-Date) -lt $until) { return $true }
+        }
+        Remove-Item -LiteralPath $ClaudePauseFile -Force -ErrorAction SilentlyContinue
+    } catch { }
+    return $false
+}
+
+function Set-ClaudeQuotaPauseFromLog([string]$ErrDetail = "") {
+    $errLogFile = Join-Path $ScriptDir "canli-hata.log"
+    $txt = $ErrDetail
+    if ([string]::IsNullOrWhiteSpace($txt) -and (Test-Path -LiteralPath $errLogFile)) {
+        try { $txt = Get-Content -LiteralPath $errLogFile -Raw -Encoding UTF8 } catch { }
+    }
+    if ($txt -match "(?i)(rate[\s_-]*limit|usage[\s_-]*limit|429|overloaded|quota|limit\s+reached|hit\s+your\s+limit)") {
+        $now = Get-Date
+        $until = $now.AddMinutes(20)
+        $obj = [PSCustomObject]@{
+            paused_at   = $now.ToString("o")
+            retry_after = $until.ToString("o")
+            provider    = "claude"
+            reason      = "CLAUDE_RATE_LIMIT"
+        }
+        $obj | ConvertTo-Json -Depth 3 | Set-Content -Path $ClaudePauseFile -Encoding UTF8
+        Write-Log "[CLAUDE_KOTA_BEKLEME] Claude rate/usage limiti algilandi; 20 dk ($($until.ToString('HH:mm'))) yedek modele yonlendirilecek."
+    }
+}
+
 function Save-AgySessionRecord([string]$TargetDesc, [string]$Model, [string]$ConvId, [int]$ExitCode, $DurationSec = $null, $TotalTokens = $null) {
     if ([string]::IsNullOrWhiteSpace($ConvId)) { return }
+    $spec = Parse-ModelSpec $Model
+    $resumeCmd = "$($spec.ResumePrefix) $ConvId"
     $list = @(Get-AgySessions)
     $list += [PSCustomObject]@{
         Timestamp      = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
         Target         = $TargetDesc
+        Provider       = $spec.Provider
         Model          = $Model
         ConversationId = $ConvId
-        ResumeCmd      = "agy --conversation $ConvId"
+        ResumeCmd      = $resumeCmd
         ExitCode       = $ExitCode
         DurationSec    = $DurationSec
         TotalTokens    = $TotalTokens
@@ -526,13 +624,18 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     if (Test-PauseRequested) {
         return $false
     }
-    if ([string]::IsNullOrWhiteSpace($AgyExe) -or (-not (Test-Path -LiteralPath $AgyExe))) {
-        Write-Log "HATA: agy.exe bulunamadi: $AgyExe"
+    $spec = Parse-ModelSpec $Model
+    $isClaude = ($spec.Provider -eq "claude")
+    $cliName = if ($isClaude) { "claude" } else { "agy" }
+    $exeToRun = if ($isClaude) { $ClaudeExe } else { $AgyExe }
+
+    if ([string]::IsNullOrWhiteSpace($exeToRun) -or (-not (Test-Path -LiteralPath $exeToRun))) {
+        Write-Log "HATA: ${cliName}.exe bulunamadi: $exeToRun"
         return $false
     }
     if (-not (Test-InternetConnection)) {
         if (-not (Wait-ForInternet 8 5)) {
-            Write-Log "[BAGLANTI_YOK] Internet baglantisi yok (40sn beklendi), agy baslatilmadi -> Hedef: $TargetDesc"
+            Write-Log "[BAGLANTI_YOK] Internet baglantisi yok (40sn beklendi), $cliName baslatilmadi -> Hedef: $TargetDesc"
             return $false
         }
         Write-Log "[BAGLANTI_GELDI] Uyanma sonrasi internet baglantisi kuruldu -> Hedef: $TargetDesc"
@@ -546,22 +649,36 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     $agyTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $argStr = "-p $safePrompt --model $Model --output-format json --dangerously-skip-permissions"
-        if ($resumeId) {
-            $argStr += " --conversation $resumeId"
+        if ($isClaude) {
+            $argStr = "-p $safePrompt --model $($spec.Model) --output-format json --dangerously-skip-permissions"
+            if (-not [string]::IsNullOrWhiteSpace($spec.Effort)) {
+                $argStr += " --effort $($spec.Effort)"
+            }
+            if ($resumeId) {
+                $argStr += " --resume $resumeId"
+            }
+        } else {
+            $argStr = "-p $safePrompt --model $($spec.Model) --output-format json --dangerously-skip-permissions"
+            if ($resumeId) {
+                $argStr += " --conversation $resumeId"
+            }
         }
         $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-        Set-Content -Path $LiveLogFile -Value "=== [$ts] [$Mode $Course] Model: $Model (Deneme $attempt) | Hedef: $TargetDesc ===" -Encoding UTF8
-        Write-Log "agy baslatiliyor (Deneme $attempt, Max ${TimeoutMinutes}dk) -> Model: $Model | Hedef: $TargetDesc"
+        Set-Content -Path $LiveLogFile -Value "=== [$ts] [$Mode $Course] Model: $Model ($cliName, Deneme $attempt) | Hedef: $TargetDesc ===" -Encoding UTF8
+        Write-Log "$cliName baslatiliyor (Deneme $attempt, Max ${TimeoutMinutes}dk) -> Model: $Model | Hedef: $TargetDesc"
         $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $AgyExe
+        $psi.FileName = $exeToRun
         $psi.Arguments = $argStr
         $psi.WorkingDirectory = if ($script:ActiveStagingDir -and (Test-Path -LiteralPath $script:ActiveStagingDir)) { $script:ActiveStagingDir } else { $RootDir }
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $isClaude
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($isClaude) {
+            try { $proc.StandardInput.Close() } catch { }
+        }
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
         $maxMs = $TimeoutMinutes * 60 * 1000
@@ -579,7 +696,7 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         }
         $finished = $proc.HasExited
         if (-not $finished) {
-            Write-Log "[ZAMAN_ASIMI] agy ($TimeoutMinutes dk) suresini asti, sonlandiriliyor -> $TargetDesc"
+            Write-Log "[ZAMAN_ASIMI] $cliName ($TimeoutMinutes dk) suresini asti, sonlandiriliyor -> $TargetDesc"
             try { & taskkill /PID $($proc.Id) /T /F 2>&1 | Out-Null } catch { }
             $code = 124
         } else {
@@ -597,14 +714,35 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         $durSec = $null
         $totTok = $null
         if (-not [string]::IsNullOrWhiteSpace($rawOut)) {
-            $jsonLine = ($rawOut -split "`r?`n" | Where-Object { $_ -match '"conversation_id"' } | Select-Object -Last 1)
+            $jsonLine = ($rawOut -split "`r?`n" | Where-Object { $_ -match '"(conversation_id|session_id)"' } | Select-Object -Last 1)
             if ($jsonLine) {
                 try {
                     $j = $jsonLine | ConvertFrom-Json
-                    $convId = $j.conversation_id
-                    $durSec = $j.duration_seconds
-                    if ($j.usage) { $totTok = $j.usage.total_tokens }
+                    if ($j.conversation_id) { $convId = [string]$j.conversation_id }
+                    elseif ($j.session_id) { $convId = [string]$j.session_id }
+
+                    if ($null -ne $j.duration_seconds) { $durSec = $j.duration_seconds }
+                    elseif ($null -ne $j.duration_ms) { $durSec = [Math]::Round(([double]$j.duration_ms) / 1000.0, 2) }
+
+                    if ($j.usage) {
+                        if ($null -ne $j.usage.total_tokens) {
+                            $totTok = $j.usage.total_tokens
+                        } else {
+                            $inT = if ($null -ne $j.usage.input_tokens) { [int]$j.usage.input_tokens } else { 0 }
+                            $outT = if ($null -ne $j.usage.output_tokens) { [int]$j.usage.output_tokens } else { 0 }
+                            $crT = if ($null -ne $j.usage.cache_read_input_tokens) { [int]$j.usage.cache_read_input_tokens } else { 0 }
+                            $ccT = if ($null -ne $j.usage.cache_creation_input_tokens) { [int]$j.usage.cache_creation_input_tokens } else { 0 }
+                            if (($inT + $outT + $crT + $ccT) -gt 0) { $totTok = $inT + $outT + $crT + $ccT }
+                        }
+                    }
+
+                    if ($isClaude -and ($j.is_error -eq $true)) {
+                        $code = if ($code -eq 0) { 1 } else { $code }
+                        if ($j.result) { Set-Content -Path $errLogFile -Value ([string]$j.result) -Encoding UTF8 }
+                    }
+
                     if ($j.response) { Add-Content -Path $LiveLogFile -Value $j.response -Encoding UTF8 }
+                    elseif ($j.result) { Add-Content -Path $LiveLogFile -Value $j.result -Encoding UTF8 }
                     else { Add-Content -Path $LiveLogFile -Value $rawOut -Encoding UTF8 }
                 } catch {
                     Add-Content -Path $LiveLogFile -Value $rawOut -Encoding UTF8
@@ -616,11 +754,11 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         if ($convId) {
             $resumeId = $convId
             Save-AgySessionRecord $TargetDesc $Model $convId $code $durSec $totTok
-            Write-Log "[OTURUM] ID: $convId | Komut: agy --conversation $convId | Hedef: $TargetDesc"
+            Write-Log "[OTURUM] ID: $convId | Komut: $($spec.ResumePrefix) $convId | Hedef: $TargetDesc"
         }
 
         $agyElapsed = [Math]::Round($agyTimer.Elapsed.TotalSeconds, 1)
-        Write-Log "agy tamamlandi (ExitCode: $code, Sure: ${agyElapsed}sn) | Hedef: $TargetDesc"
+        Write-Log "$cliName tamamlandi (ExitCode: $code, Sure: ${agyElapsed}sn) | Hedef: $TargetDesc"
         if ($code -eq 0) {
             Update-LiveRunState -State "running" -Step $script:CurStep -TotalSteps $script:CurTotal -Percent $script:CurPct -StageTitle "Model Yanıtı Alındı ($Model)" -StageDetail "Tamamlandı: $TargetDesc (${agyElapsed} sn)" -ActiveModel "" -ActiveTarget "" -AgyPid 0 -AgyElapsedSec 0 -EventLine "Model tamamlandı ($Model, ${agyElapsed} sn): $TargetDesc"
             $agyTimer.Stop()
@@ -824,6 +962,127 @@ function Invoke-QuotaProbe {
     }
 }
 
+function Get-AgyWeeklyLimitStatus {
+    if ([string]::IsNullOrWhiteSpace($AgyExe) -or (-not (Test-Path -LiteralPath $AgyExe))) {
+        return [PSCustomObject]@{
+            Success      = $false
+            RemainingPct = $null
+            ResetAtUtc   = ""
+            RawLine      = ""
+            Error        = "agy.exe bulunamadi"
+        }
+    }
+
+    if (-not (Test-InternetConnection)) {
+        [void](Wait-ForInternet 4 5)
+    }
+
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        try {
+            $rawLines = @(& $AgyExe usage 2>&1 | ForEach-Object { [string]$_ })
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -eq 0 -and $rawLines.Count -gt 0) {
+                foreach ($line in $rawLines) {
+                    if ($line -match '(?i)^\s*Gemini\s+Models\s+Weekly\s+Limit\s+Remaining\s+(\d+(?:\.\d+)?)%(?:\s+(\S+))?') {
+                        $pct = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+                        $resetUtc = if ($Matches[2]) { [string]$Matches[2] } else { "" }
+                        return [PSCustomObject]@{
+                            Success      = $true
+                            RemainingPct = $pct
+                            ResetAtUtc   = $resetUtc
+                            RawLine      = $line.Trim()
+                            Error        = ""
+                        }
+                    }
+                    if ($line -match '(?i)^\s*Gemini\s+Models\s+Weekly\s+Limit\s+Remaining\s+disabled(?:\s+(\S+))?') {
+                        $resetUtc = if ($Matches[1]) { [string]$Matches[1] } else { "" }
+                        return [PSCustomObject]@{
+                            Success      = $true
+                            RemainingPct = 0.0
+                            ResetAtUtc   = $resetUtc
+                            RawLine      = $line.Trim()
+                            Error        = ""
+                        }
+                    }
+                }
+                return [PSCustomObject]@{
+                    Success      = $false
+                    RemainingPct = $null
+                    ResetAtUtc   = ""
+                    RawLine      = ($rawLines -join " | ")
+                    Error        = "Gemini Models Weekly Limit Remaining satiri bulunamadi"
+                }
+            }
+            if ($attempt -lt 2) { Start-Sleep -Seconds 3 }
+        } catch {
+            if ($attempt -lt 2) {
+                Start-Sleep -Seconds 3
+            } else {
+                return [PSCustomObject]@{
+                    Success      = $false
+                    RemainingPct = $null
+                    ResetAtUtc   = ""
+                    RawLine      = ""
+                    Error        = $_.Exception.Message
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Success      = $false
+        RemainingPct = $null
+        ResetAtUtc   = ""
+        RawLine      = ""
+        Error        = "agy usage basarisiz oldu"
+    }
+}
+
+function Test-NightWeeklyLimitSufficient([string]$ModeLabel) {
+    if ($NightMinWeeklyLimitPct -le 0) {
+        return [PSCustomObject]@{
+            Allowed      = $true
+            ThresholdPct = 0
+            RemainingPct = $null
+            ResetAtUtc   = ""
+            Reason       = "Haftalik limit esigi kapali"
+        }
+    }
+
+    $st = Get-AgyWeeklyLimitStatus
+    if (-not $st.Success) {
+        Write-Log "[HAFTALIK_LIMIT_OKUNAMADI] $ModeLabel icin agy usage okunamadi ($($st.Error)); akisa devam ediliyor."
+        return [PSCustomObject]@{
+            Allowed      = $true
+            ThresholdPct = $NightMinWeeklyLimitPct
+            RemainingPct = $null
+            ResetAtUtc   = ""
+            Reason       = "agy usage okunamadi: $($st.Error)"
+        }
+    }
+
+    if ($st.RemainingPct -lt $NightMinWeeklyLimitPct) {
+        $resetSuffix = if (-not [string]::IsNullOrWhiteSpace($st.ResetAtUtc)) { " | Yenilenme (UTC): $($st.ResetAtUtc)" } else { "" }
+        Write-Log "[GECE_LIMIT_ATLANDI] $ModeLabel tetiklenmedi: Gemini haftalik kalan limit %$($st.RemainingPct) < %$NightMinWeeklyLimitPct$resetSuffix"
+        return [PSCustomObject]@{
+            Allowed      = $false
+            ThresholdPct = $NightMinWeeklyLimitPct
+            RemainingPct = $st.RemainingPct
+            ResetAtUtc   = $st.ResetAtUtc
+            Reason       = "Gemini haftalık kalan limit %$($st.RemainingPct), gece eşiği olan %$NightMinWeeklyLimitPct altında."
+        }
+    }
+
+    Write-Log "[GECE_LIMIT_UYGUN] $ModeLabel icin Gemini haftalik kalan limit %$($st.RemainingPct) >= %$NightMinWeeklyLimitPct."
+    return [PSCustomObject]@{
+        Allowed      = $true
+        ThresholdPct = $NightMinWeeklyLimitPct
+        RemainingPct = $st.RemainingPct
+        ResetAtUtc   = $st.ResetAtUtc
+        Reason       = "Haftalık limit yeterli (%$($st.RemainingPct) >= %$NightMinWeeklyLimitPct)."
+    }
+}
+
 function Test-GeminiQuotaPaused {
     if (-not (Test-Path -LiteralPath $GeminiPauseFile)) { return $false }
     try {
@@ -922,30 +1181,62 @@ function Invoke-GeminiWithExternalFallbacks(
     $prevFallback = $script:CurrentFallbackUsed
     try {
         $script:CurrentFallbackUsed = $false
-        if (-not (Test-GeminiQuotaPaused)) {
-            if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
-                return $true
+        $primarySpec = Parse-ModelSpec $PrimaryGemini
+        if ($primarySpec.Provider -eq "claude") {
+            if (-not (Test-ClaudeQuotaPaused)) {
+                if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
+                    return $true
+                }
+                if (-not (Test-InternetConnection)) {
+                    Write-Log "[BAGLANTI_YOK] Internet olmadigi icin yedek modele gecilmedi -> $TargetDesc"
+                    return $false
+                }
+                if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
+                    return $false
+                }
+                Set-ClaudeQuotaPauseFromLog
+                Write-Log "UYARI: $PrimaryGemini basarisiz oldu (Claude CLI hata/limit); yedek zincire geciliyor -> Hedef: $TargetDesc"
+            } else {
+                Write-Log "[CLAUDE_KOTA_PAS] Claude kotasi beklemede ($PrimaryGemini atlandi); yedek modele geciliyor -> Hedef: $TargetDesc"
             }
-            if (-not (Test-InternetConnection)) {
-                Write-Log "[BAGLANTI_YOK] Internet olmadigi icin yedek modele gecilmedi -> $TargetDesc"
-                return $false
-            }
-            if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
-                return $false
-            }
-            Set-GeminiQuotaPauseFromLog
-            Write-Log "UYARI: $PrimaryGemini basarisiz oldu (ortak Gemini kotasi/hata); yedek zincire geciliyor -> Hedef: $TargetDesc"
         } else {
-            Write-Log "[GEMINI_KOTA_PAS] Ortak Gemini kotasi beklemede ($PrimaryGemini atlandi); dogrudan yedek modelle baslatiliyor -> Hedef: $TargetDesc"
+            if (-not (Test-GeminiQuotaPaused)) {
+                if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
+                    return $true
+                }
+                if (-not (Test-InternetConnection)) {
+                    Write-Log "[BAGLANTI_YOK] Internet olmadigi icin yedek modele gecilmedi -> $TargetDesc"
+                    return $false
+                }
+                if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
+                    return $false
+                }
+                Set-GeminiQuotaPauseFromLog
+                Write-Log "UYARI: $PrimaryGemini basarisiz oldu (ortak Gemini kotasi/hata); yedek zincire geciliyor -> Hedef: $TargetDesc"
+            } else {
+                Write-Log "[GEMINI_KOTA_PAS] Ortak Gemini kotasi beklemede ($PrimaryGemini atlandi); dogrudan yedek modelle baslatiliyor -> Hedef: $TargetDesc"
+            }
         }
 
         $script:CurrentFallbackUsed = $true
         foreach ($fb in $ExternalFallbacks) {
+            $fbSpec = Parse-ModelSpec $fb
+            if (($fbSpec.Provider -eq "claude") -and (Test-ClaudeQuotaPaused)) {
+                Write-Log "[CLAUDE_KOTA_PAS] Yedek $fb atlandi (Claude kotasi beklemede) -> Hedef: $TargetDesc"
+                continue
+            }
+            if (($fbSpec.Provider -eq "agy") -and ($fbSpec.Model -like "gemini-*") -and (Test-GeminiQuotaPaused)) {
+                Write-Log "[GEMINI_KOTA_PAS] Yedek $fb atlandi (Gemini kotasi beklemede) -> Hedef: $TargetDesc"
+                continue
+            }
             if (Invoke-Agy $fb $PromptText $TargetDesc $TimeoutMinutes) {
                 if (($fb -like "gpt-oss*") -and (-not [string]::IsNullOrWhiteSpace($RetryTagOnGpt))) {
                     Add-AuditRetryRecord $RetryTagOnGpt
                 }
                 return $true
+            }
+            if ($fbSpec.Provider -eq "claude") {
+                Set-ClaudeQuotaPauseFromLog
             }
             if (-not (Test-InternetConnection)) {
                 Write-Log "[BAGLANTI_YOK] Internet olmadigi icin sonraki yedege gecilmedi -> $TargetDesc"
@@ -987,6 +1278,267 @@ function Invoke-HydrogenStandardAgy([string]$PromptText, [string]$TargetDesc = "
 
 function Invoke-HydrogenLowAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 20) {
     return (Invoke-GeminiWithExternalFallbacks $Cfg.Models.LightPrimary $Cfg.Models.LightFallbacks $PromptText $TargetDesc $TimeoutMinutes "")
+}
+
+function Invoke-TerminologyMicroAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 10) {
+    return (Invoke-GeminiWithExternalFallbacks "gemini-4-hydrogen-low" @("claude-sonnet-5-5-low", "gemini-4-hydrogen-medium") $PromptText $TargetDesc $TimeoutMinutes "")
+}
+
+function Run-TerminologyAudit(
+    [bool]$OnlyUnaudited = $true,
+    [string[]]$ExplicitFiles = @(),
+    [string]$CourseFilter = ""
+) {
+    if (-not (Test-Path -LiteralPath $TermVerifierPy)) {
+        Write-Log "[TERMINOLOJI_HATA] terminology_verifier.py bulunamadi: $TermVerifierPy"
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $TermRulesFile)) {
+        Write-Log "[TERMINOLOJI_UYARI] terminology-rules.json bulunamadi: $TermRulesFile"
+        return $false
+    }
+
+    $dateTag = Get-Date -Format "yyyy-MM-dd"
+    $termReportPath = Join-Path $ScriptDir "terminoloji-raporu-$dateTag.md"
+
+    Write-Stage 1 3 20 "Terminoloji Tarama (0 Token)" "Dosyalar aktif sözlük ve yeni terim adayları için taranıyor..."
+    $scanArgs = @(
+        $TermVerifierPy, "scan",
+        "--workspace", $RootDir,
+        "--rules", $TermRulesFile,
+        "--state", $TermStateFile,
+        "--queue", $TermQueueFile,
+        "--prompt-items", $TermPromptItemsFile,
+        "--mark-clean"
+    )
+    if ($OnlyUnaudited -and ($ExplicitFiles.Count -eq 0)) {
+        $scanArgs += "--only-unaudited"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($CourseFilter)) {
+        $scanArgs += @("--course", $CourseFilter)
+    }
+    if ($ExplicitFiles.Count -gt 0) {
+        $scanArgs += "--files"
+        foreach ($ef in $ExplicitFiles) { $scanArgs += $ef }
+    }
+
+    $scanOut = & python @scanArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "[TERMINOLOJI_HATA] Python tarama hatasi: $($scanOut -join ' ')"
+        return $false
+    }
+    $scanJsonLine = ($scanOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
+    if (-not $scanJsonLine) {
+        Write-Log "[TERMINOLOJI_HATA] Tarama JSON ciktisi okunamadi."
+        return $false
+    }
+    $scanRes = $scanJsonLine | ConvertFrom-Json
+    $autoCount = if ($null -ne $scanRes.auto_items) { [int]$scanRes.auto_items } else { 0 }
+    $llmCount  = if ($null -ne $scanRes.llm_items) { [int]$scanRes.llm_items } else { [int]$scanRes.total_items }
+    Write-Log "[TERMINOLOJI_TARAMA] Taranan: $($scanRes.scanned_files) | Atlanan(temiz): $($scanRes.skipped_audited) | 0-Token Mekanik: $autoCount | LLM(Tekil): $llmCount | Toplam: $($scanRes.total_items)"
+
+    if ([int]$scanRes.total_items -eq 0) {
+        Write-Stage 3 3 100 "Terminoloji Denetimi Tamamlandı" "0 ihlal, 0 yeni aday (0 token)."
+        if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
+            $script:LiveSummary = "Terminoloji denetimi tamamlandı: $($scanRes.scanned_files) dosya tarandı, ihlal bulunmadı (0 token)."
+        }
+        return $true
+    }
+
+    if (Test-PauseRequested) { return $false }
+
+    $parsedPrompt = Get-Content -LiteralPath $TermPromptItemsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $promptItems = New-Object System.Collections.Generic.List[object]
+    if ($parsedPrompt -is [System.Array]) {
+        foreach ($pi in $parsedPrompt) { $promptItems.Add($pi) }
+    } elseif ($null -ne $parsedPrompt) {
+        $promptItems.Add($parsedPrompt)
+    }
+
+    $batchSize = 60
+    $allDecisions = New-Object System.Collections.Generic.List[object]
+    $totalBatches = if ($promptItems.Count -gt 0) { [int][Math]::Ceiling($promptItems.Count / [double]$batchSize) } else { 0 }
+
+    if ($totalBatches -gt 0) {
+        Write-Stage 2 3 25 "Hydrogen Low Karar Turu" "$($promptItems.Count) tekil madde ($totalBatches paket) + $autoCount 0-token mekanik kural..."
+    } else {
+        Write-Stage 2 3 60 "0-Token Hızlı Yol" "Tüm $autoCount madde kesin kurallarla 0 token olarak çözüldü; LLM atlanıyor."
+    }
+
+    for ($b = 0; $b -lt $totalBatches; $b++) {
+        if (Test-PauseRequested) { break }
+        $startIdx = $b * $batchSize
+        $takeCnt = [Math]::Min($batchSize, $promptItems.Count - $startIdx)
+        $slice = @()
+        for ($k = 0; $k -lt $takeCnt; $k++) {
+            $slice += $promptItems[$startIdx + $k]
+        }
+        $batchNum = $b + 1
+        $batchPct = [int][Math]::Min(82, 25 + [Math]::Floor((55.0 * $b) / [Math]::Max(1, $totalBatches)))
+        $sampleCourses = (@($slice | ForEach-Object { $_.course } | Sort-Object -Unique) -join ", ")
+        Update-LiveRunState -State "running" -Step 2 -TotalSteps 3 -Percent $batchPct `
+            -StageTitle "Hydrogen Low Karar Turu (Paket $batchNum/$totalBatches)" `
+            -StageDetail "$($slice.Count) madde değerlendiriliyor ($sampleCourses) — toplam karar: $($allDecisions.Count)/$($promptItems.Count)" `
+            -ActiveModel "gemini-4-hydrogen-low" `
+            -ActiveTarget "Terminoloji Paket $batchNum/$totalBatches ($sampleCourses)" `
+            -EventLine "Paket $batchNum/$totalBatches başlatıldı ($($slice.Count) madde)"
+
+        $batchInPath  = Join-Path $ScriptDir "terminology-batch-in-$batchNum.json"
+        $batchDecPath = Join-Path $ScriptDir "terminology-decisions-b$batchNum.json"
+        if (Test-Path -LiteralPath $batchDecPath) { Remove-Item -LiteralPath $batchDecPath -Force -ErrorAction SilentlyContinue }
+        ConvertTo-Json -InputObject @($slice) -Depth 5 | Set-Content -Path $batchInPath -Encoding UTF8
+
+        $microPrompt = @"
+Sen bir universite Makina Muhendisligi terminoloji denetcisisin.
+KESIN KURAL: HICBIR ders dosyasi (.md/.tex/.pdf) OKUMA, klasor tarama veya terminal komutu calistirma. YALNIZCA su kucuk JSON paket dosyasini oku: '$batchInPath' ve kararlarini YALNIZCA '$batchDecPath' dosyasina write_file ile saf JSON dizisi olarak yaz.
+
+KURAL:
+- Muhendislik yontem, algoritma, denklem veya teknik terim adlari ASLA Turkceye cevrilmez (orn. 'forward elimination' asla 'ileri eleme' olmaz).
+- Yalnizca belgede ilk geciste 'English Term (kisa Turkce karsilik)' biciminde paranteze izin verilir.
+- issue_type == NEW_CANDIDATE: matched_phrase gercek bir teknik terimin Turkce cevirisiyse is_term: true, canonical_en: <Ingilizce terim>, action: "keep_first_parenthetical", replacement: "". Normal parantez ici aciklama/ornekse is_term: false, action: "ignore", replacement: "".
+- issue_type == BARE_TR, REPEAT_PARENTHETICAL veya REVERSE_PARENTHETICAL: Terim ihlaliyse is_term: true, action: "replace" ve replacement alanina cumledeki Turkce eke tam uyumlu Ingilizce ifadeyi yaz (orn. "ileri elemede" -> "forward elimination'da", "ileri eleme" -> "forward elimination", "Tek Cozum (Unique Solution)" -> "Unique Solution").
+- issue_type == CODE_FONT: Normal duzyazi teknik teriminde backtick/\texttt varsa is_term: true, action: "replace", replacement olarak duz metin halini yaz (orn. "forward elimination").
+
+Cikti formati (yalnizca JSON dizisi, baska metin yazma):
+[{"id":"T0001","is_term":true,"canonical_en":"forward elimination","action":"replace","replacement":"forward elimination'da"}]
+"@
+
+        $okMicro = Invoke-TerminologyMicroAgy $microPrompt "Terminoloji Mikro Karar (PID$PID-P$batchNum/$totalBatches)" 10
+        Remove-Item -LiteralPath $batchInPath -Force -ErrorAction SilentlyContinue
+        $rawDec = ""
+        if ($okMicro -and (Test-Path -LiteralPath $batchDecPath)) {
+            $rawDec = Get-Content -LiteralPath $batchDecPath -Raw -Encoding UTF8
+            Remove-Item -LiteralPath $batchDecPath -Force -ErrorAction SilentlyContinue
+        } elseif ($okMicro -and (Test-Path -LiteralPath $LiveLogFile)) {
+            # Fallback: extract JSON array from stdout if model printed it directly
+            $liveTxt = Get-Content -LiteralPath $LiveLogFile -Raw -Encoding UTF8
+            if ($liveTxt -match '(?s)(\[\s*\{.*?\}\s*\])') {
+                $rawDec = $matches[1]
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($rawDec)) {
+            try {
+                $rawDec = $rawDec -replace '(?s)^.*?```(?:json)?\s*', '' -replace '(?s)\s*```.*$', ''
+                if ($rawDec -match '(?s)(\[.*\])') { $rawDec = $matches[1] }
+                $parsedDec = $rawDec.Trim() | ConvertFrom-Json
+                if ($parsedDec -is [System.Array]) {
+                    foreach ($d in $parsedDec) { $allDecisions.Add($d) }
+                } elseif ($null -ne $parsedDec) {
+                    $allDecisions.Add($parsedDec)
+                }
+            } catch {
+                Write-Log "[TERMINOLOJI_UYARI] Paket $batchNum JSON parse edilemedi: $($_.Exception.Message)"
+            }
+        } else {
+            Write-Log "[TERMINOLOJI_UYARI] Paket $batchNum Hydrogen Low karari alinamadi."
+        }
+    }
+
+    if (($allDecisions.Count -eq 0) -and ($autoCount -eq 0)) {
+        Write-Log "[TERMINOLOJI_UYARI] Hic karar uretilemedi; apply atlaniyor."
+        return $false
+    }
+
+    if ($allDecisions.Count -gt 0) {
+        ConvertTo-Json -InputObject ($allDecisions.ToArray()) -Depth 5 | Set-Content -Path $TermDecisionsFile -Encoding UTF8
+    } else {
+        Set-Content -Path $TermDecisionsFile -Value "[]" -Encoding UTF8
+    }
+
+    Write-Stage 3 3 85 "Python Cerrahi Uygulama & PDF" "$($allDecisions.Count) karar sözlüğe ve dosyalara uygulanıyor..."
+    $applyOut = & python $TermVerifierPy apply `
+        --rules $TermRulesFile `
+        --state $TermStateFile `
+        --queue $TermQueueFile `
+        --decisions $TermDecisionsFile `
+        --report $termReportPath `
+        --model "gemini-4-hydrogen-low" 2>&1
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "[TERMINOLOJI_HATA] Python apply hatasi: $($applyOut -join ' ')"
+        return $false
+    }
+    $applyJsonLine = ($applyOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
+    if ($applyJsonLine) {
+        $applyRes = $applyJsonLine | ConvertFrom-Json
+        Write-Log "[TERMINOLOJI_UYGULANDI] Duzeltme: $($applyRes.total_replacements) | Degisen dosya: $($applyRes.modified_files.Count) | Yeni kural: $($applyRes.added_rules_count) | Yok sayilan: $($applyRes.added_ignores_count)"
+        foreach ($modTex in @($applyRes.modified_tex_files)) {
+            if ([string]::IsNullOrWhiteSpace($modTex)) { continue }
+            $okPdf = Compile-LatexZeroToken $modTex "Terminoloji PDF Guncelleme"
+            if ($okPdf) {
+                $tfInfo = Get-Item -LiteralPath $modTex
+                $srcPdf = Join-Path $tfInfo.DirectoryName ($tfInfo.BaseName + ".pdf")
+                $courseRoot = Split-Path (Split-Path $tfInfo.DirectoryName -Parent) -Parent
+                foreach ($pdfSub in @("03_LaTeX_Kaynaklari\PDF\Konu_Anlatimlari", "03_LaTeX_Kaynaklari\PDF\Odev_ve_Projeler")) {
+                    $destPdf = Join-Path $courseRoot (Join-Path $pdfSub ($tfInfo.BaseName + ".pdf"))
+                    if (Test-Path -LiteralPath $destPdf) {
+                        Copy-Item -LiteralPath $srcPdf -Destination $destPdf -Force -ErrorAction SilentlyContinue
+                        Remove-Item -LiteralPath $srcPdf -Force -ErrorAction SilentlyContinue
+                        break
+                    }
+                }
+            }
+        }
+        $script:LiveSummary = "Terminoloji denetimi tamamlandı: $($applyRes.total_replacements) düzeltme ($($applyRes.modified_files.Count) dosya), +$($applyRes.added_rules_count) yeni kural."
+    }
+    return $true
+}
+
+function Run-MechanicalAuditVerification {
+    if (-not (Test-Path -LiteralPath $TermVerifierPy)) { return $false }
+    $planPath = Join-Path $ScriptDir "terminology-verify-plan.json"
+    $inPath   = Join-Path $ScriptDir "terminology-verify-in.json"
+    $decPath  = Join-Path $ScriptDir "terminology-verify-decisions.json"
+    if (Test-Path -LiteralPath $decPath) { Remove-Item -LiteralPath $decPath -Force -ErrorAction SilentlyContinue }
+
+    $vpOut = & python $TermVerifierPy verify-plan --rules $TermRulesFile --state $TermStateFile --out $planPath --max-items 60 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "[MEKANIK_DOGRULAMA_HATA] verify-plan hatasi: $($vpOut -join ' ')"
+        return $false
+    }
+    $vpJsonLine = ($vpOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
+    if (-not $vpJsonLine) { return $false }
+    $vpRes = $vpJsonLine | ConvertFrom-Json
+    Write-Log "[MEKANIK_DOGRULAMA_PLAN] Otomatik trusted onay: $($vpRes.auto_verified_trusted) | Incelenecek yeni/supheli kural: $($vpRes.verify_items_count)"
+
+    if ([int]$vpRes.verify_items_count -eq 0) {
+        return $true
+    }
+    if (Test-PauseRequested) { return $false }
+
+    $planObj = Get-Content -LiteralPath $planPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    ConvertTo-Json -InputObject @($planObj.prompt_items) -Depth 5 | Set-Content -Path $inPath -Encoding UTF8
+
+    $vPrompt = @"
+Sen universite Makina Muhendisligi mekanik terminoloji dogrulama denetcisisin.
+KESIN KURAL: HICBIR ders dosyasi OKUMA, terminal komutu calistirma. YALNIZCA '$inPath' dosyasini oku ve karar JSON dizisini YALNIZCA '$decPath' dosyasina write_file ile yaz.
+
+Her madde bir 0-token mekanik degisikligin (old_phrase -> new_phrase) temsili ornegidir. Su 3 karardan birini ver:
+- verdict: "approve" -> Kural dogru bir teknik terim cevirisidir, kalici guvenilir (trusted) yap.
+- verdict: "fix_row" -> Kural iyi ama bu cumlede Turkce ek/uyum hatasi var; "replacement" alanina dogru halini yaz.
+- verdict: "revert_rule" -> Kural asiri genis veya yanlis (orn. gundelik tekil kelime veya yanlis eslesme); kurali sil ve degisiklikleri geri al.
+
+Cikti formati (yalnizca JSON dizisi):
+[{"vid":"V001","verdict":"approve","replacement":""}]
+"@
+
+    $okV = Invoke-TerminologyMicroAgy $vPrompt "Mekanik Terminoloji Dogrulama (PID$PID)" 10
+    Remove-Item -LiteralPath $inPath -Force -ErrorAction SilentlyContinue
+    if ($okV -and (Test-Path -LiteralPath $decPath)) {
+        $vaOut = & python $TermVerifierPy verify-apply --workspace $RootDir --rules $TermRulesFile --state $TermStateFile --plan $planPath --decisions $decPath 2>&1
+        $vaJsonLine = ($vaOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
+        if ($vaJsonLine) {
+            $vaRes = $vaJsonLine | ConvertFrom-Json
+            Write-Log "[MEKANIK_DOGRULAMA_OK] Trusted onay: $($vaRes.approved_rules) | Geri alinan kural: $($vaRes.reverted_rules) ($($vaRes.reverted_edits) satir) | Satir duzeltme: $($vaRes.fixed_rows)"
+            foreach ($modTex in @($vaRes.modified_tex_files)) {
+                if (-not [string]::IsNullOrWhiteSpace($modTex)) {
+                    [void](Compile-LatexZeroToken $modTex "Mekanik Dogrulama PDF Guncelleme")
+                }
+            }
+        }
+        Remove-Item -LiteralPath $decPath -Force -ErrorAction SilentlyContinue
+    }
+    return $true
 }
 
 function Compile-LatexZeroToken([string]$TexPath, [string]$TargetDesc = "") {
@@ -1940,15 +2492,185 @@ function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
     return $processed
 }
 
+function Load-AuditRegistry {
+    $reg = @{ updated_at = $null; files = @{} }
+    if (-not (Test-Path -LiteralPath $AuditRegistryFile)) { return $reg }
+    try {
+        $raw = Get-Content -LiteralPath $AuditRegistryFile -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $reg }
+        $parsed = $raw | ConvertFrom-Json
+        if ($parsed -and $parsed.files) {
+            $reg.updated_at = $parsed.updated_at
+            foreach ($prop in $parsed.files.PSObject.Properties) {
+                $val = $prop.Value
+                $normKey = ([string]$prop.Name).Replace("\", "/")
+                $reg.files[$normKey] = @{
+                    status           = if ($val.status) { [string]$val.status } else { "pending" }
+                    last_audited_at  = $val.last_audited_at
+                    file_hash        = if ($val.file_hash) { [string]$val.file_hash } else { "" }
+                    model            = if ($val.model) { [string]$val.model } else { "" }
+                    result           = if ($val.result) { [string]$val.result } else { "" }
+                    note             = if ($val.note) { [string]$val.note } else { "" }
+                    force_next_audit = [bool]$val.force_next_audit
+                }
+            }
+        }
+    } catch { }
+    return $reg
+}
+
+function Save-AuditRegistry([hashtable]$Registry) {
+    try {
+        $payload = [ordered]@{
+            updated_at = (Get-Date).ToString("o")
+            files      = $Registry.files
+        }
+        $json = $payload | ConvertTo-Json -Depth 5
+        $tmpPath = "$AuditRegistryFile.tmp"
+        Set-Content -Path $tmpPath -Value $json -Encoding UTF8
+        Move-Item -LiteralPath $tmpPath -Destination $AuditRegistryFile -Force
+    } catch {
+        Write-Log "[DENETIM_KAYIT_UYARI] audit-registry.json kaydedilemedi: $($_.Exception.Message)"
+    }
+}
+
+function Get-RelativeAuditPath([string]$FullPath) {
+    try {
+        $rootFull = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/')
+        $fileFull = [System.IO.Path]::GetFullPath($FullPath)
+        if ($fileFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $fileFull.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
+        }
+    } catch { }
+    return $FullPath.Replace('\', '/')
+}
+
+function Resolve-NormalizedTargetFiles([string[]]$RawTargets) {
+    $resolved = @()
+    if (-not $RawTargets -or $RawTargets.Count -eq 0) { return $resolved }
+    $expanded = @()
+    foreach ($entry in $RawTargets) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $trimmed = $entry.Trim()
+        if ($trimmed.StartsWith("@")) {
+            $manifestPath = $trimmed.Substring(1).Trim()
+            if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+                try {
+                    $parsedJson = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($parsedJson -is [System.Collections.IEnumerable] -and -not ($parsedJson -is [string])) {
+                        foreach ($mi in $parsedJson) {
+                            if (-not [string]::IsNullOrWhiteSpace([string]$mi)) { $expanded += [string]$mi }
+                        }
+                    } elseif (-not [string]::IsNullOrWhiteSpace([string]$parsedJson)) {
+                        $expanded += [string]$parsedJson
+                    }
+                } catch { }
+            }
+            continue
+        }
+        foreach ($part in ($trimmed -split ';')) {
+            if (-not [string]::IsNullOrWhiteSpace($part)) { $expanded += $part.Trim() }
+        }
+    }
+    foreach ($p in $expanded) {
+        $cand = if ([System.IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $RootDir $p }
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            $full = (Get-Item -LiteralPath $cand).FullName
+            if ($resolved -notcontains $full) { $resolved += $full }
+        }
+    }
+    return $resolved
+}
+
+function Get-AuditRegistryTargets([hashtable]$Registry) {
+    $forced   = @()
+    $pending  = @()
+    $modified = @()
+
+    # Case-insensitive lookup of registry keys
+    $ciMap = @{}
+    foreach ($k in $Registry.files.Keys) {
+        $ciMap[$k.ToLowerInvariant()] = $k
+    }
+
+    foreach ($c in $Courses) {
+        foreach ($sub in @("01_Konu_Anlatimlari", "02_Odev_Cozumleri", "03_LaTeX_Kaynaklari", "04_Projeler", "Projeler")) {
+            $dir = Join-Path $RootDir "$c\$sub"
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            $files = Get-ChildItem -Recurse -File -Path $dir | Where-Object {
+                ($_.Extension -in @(".md", ".tex")) -and (-not (Test-IsExamPackFile $_))
+            }
+            foreach ($f in $files) {
+                $rel = Get-RelativeAuditPath $f.FullName
+                $lk  = $rel.ToLowerInvariant()
+                $curHash = Get-FileSha256 $f.FullName
+                if ($ciMap.ContainsKey($lk)) {
+                    $entry = $Registry.files[$ciMap[$lk]]
+                    if ($entry.force_next_audit) {
+                        $forced += $f.FullName
+                        continue
+                    }
+                    if (-not $entry.last_audited_at -or $entry.status -eq "pending") {
+                        $pending += $f.FullName
+                    } elseif ($entry.file_hash -and $curHash -and ($entry.file_hash -ne $curHash)) {
+                        $entry.status = "modified_needs_reaudit"
+                        $modified += $f.FullName
+                    } elseif ($entry.status -eq "modified_needs_reaudit") {
+                        $modified += $f.FullName
+                    }
+                } else {
+                    $pending += $f.FullName
+                }
+            }
+        }
+    }
+    return @{
+        Forced   = @($forced | Sort-Object -Unique)
+        Pending  = @($pending | Sort-Object -Unique)
+        Modified = @($modified | Sort-Object -Unique)
+    }
+}
+
+function Update-AuditRegistryAfterRun([hashtable]$Registry, [string[]]$AuditedPaths, [string]$ModelName, [string]$ResultStatus) {
+    if (-not $AuditedPaths -or $AuditedPaths.Count -eq 0) { return }
+    $nowIso = (Get-Date).ToString("o")
+    $ciMap = @{}
+    foreach ($k in @($Registry.files.Keys)) {
+        $ciMap[$k.ToLowerInvariant()] = $k
+    }
+    foreach ($fp in $AuditedPaths) {
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { continue }
+        $rel = Get-RelativeAuditPath $fp
+        $lk  = $rel.ToLowerInvariant()
+        if ($ciMap.ContainsKey($lk) -and ($ciMap[$lk] -ne $rel)) {
+            $Registry.files.Remove($ciMap[$lk])
+        }
+        $Registry.files[$rel] = @{
+            status           = "audited"
+            last_audited_at  = $nowIso
+            file_hash        = (Get-FileSha256 $fp)
+            model            = $ModelName
+            result           = $ResultStatus
+            note             = ""
+            force_next_audit = $false
+        }
+    }
+    Save-AuditRegistry $Registry
+}
+
 function Run-DailyAudit {
     $cutoff = (Get-Date).AddHours(-24)
     $dateTag = Get-Date -Format "yyyy-MM-dd"
     $reportPath = Join-Path $ScriptDir "denetim-raporu-$dateTag.md"
 
+    $auditRegistry = Load-AuditRegistry
+    $explicitTargets = Resolve-NormalizedTargetFiles $TargetFiles
+    $isTargetedRun = ($explicitTargets.Count -gt 0)
+
     $recentFiles = @()
     $mechIssues  = @()
 
-    Write-Stage 2 5 25 "Mekanik Ön Tarama" "$($Courses.Count) ders klasörü son 24 saat ve LaTeX/MD kuralları için taranıyor..."
+    Write-Stage 2 5 25 "Mekanik Ön Tarama" "$($Courses.Count) ders klasörü denetim defteri, son 24 saat ve LaTeX/MD kuralları için taranıyor..."
 
     foreach ($c in $Courses) {
         foreach ($sub in @("01_Konu_Anlatimlari", "02_Odev_Cozumleri", "03_LaTeX_Kaynaklari")) {
@@ -2089,7 +2811,32 @@ function Run-DailyAudit {
     $nonReportRecentFiles = @($recentFiles | Where-Object { $reportAuditTargets -notcontains $_ })
     $unauditedDiagramFiles = @($unauditedDiagramFiles | Where-Object { $reportAuditTargets -notcontains $_ })
 
-    if (($recentFiles.Count -eq 0) -and ($mechIssues.Count -eq 0) -and ($unauditedDiagramFiles.Count -eq 0) -and ($reportAuditTargets.Count -eq 0)) {
+    # Priority order from audit-registry.json:
+    # 1) Explicit -TargetFiles (if passed via dashboard/CLI)
+    # 2) Manually selected force_next_audit: true
+    # 3) Never audited (pending)
+    # 4) Modified since last audit (modified_needs_reaudit)
+    $regTargets = Get-AuditRegistryTargets $auditRegistry
+    $orderedRegistryTargets = @()
+    if ($isTargetedRun) {
+        $orderedRegistryTargets = @($explicitTargets)
+        Write-Log "[DENETIM_HEDEFLI] Kullanici secimli anlik denetim: $($explicitTargets.Count) dosya."
+    } else {
+        foreach ($grp in @($regTargets.Forced, $regTargets.Pending, $regTargets.Modified)) {
+            foreach ($p in $grp) {
+                if ($orderedRegistryTargets -notcontains $p) { $orderedRegistryTargets += $p }
+            }
+        }
+        Write-Log "[DENETIM_DEFTERI] Secili(force): $($regTargets.Forced.Count) | Bekleyen(pending): $($regTargets.Pending.Count) | Degisen(modified): $($regTargets.Modified.Count)"
+    }
+
+    if (-not $isTargetedRun -and -not (Test-PauseRequested)) {
+        Write-Log "[GECE_TERMINOLOJI] Denetlenmemis dosyalar icin otomatik terminoloji denetimi baslatiliyor..."
+        [void](Run-TerminologyAudit -OnlyUnaudited $true)
+        [void](Run-MechanicalAuditVerification)
+    }
+
+    if ((-not $isTargetedRun) -and ($recentFiles.Count -eq 0) -and ($mechIssues.Count -eq 0) -and ($unauditedDiagramFiles.Count -eq 0) -and ($reportAuditTargets.Count -eq 0) -and ($orderedRegistryTargets.Count -eq 0)) {
         if (Test-PauseRequested) { return }
         Write-Log "Son 24 saatte yeni dosya, mekanik sorun ve denetlenmemis diyagram/rapor dosyasi bulunamadi, gece denetimi atlandi; yalnizca ozet PDF uretilecek."
         Write-Stage 5 5 85 "Günlük Özet PDF Üretimi" "Son 24 saatte sorun yok; kısa Günlük Özet PDF derleniyor ($dateTag)..."
@@ -2106,7 +2853,21 @@ function Run-DailyAudit {
     }
 
     # Section B: Topic notes, homework & diagrams audit
-    $allAuditTargets = @($nonReportRecentFiles + $unauditedDiagramFiles | Sort-Object -Unique)
+    if ($isTargetedRun) {
+        $allAuditTargets = @($explicitTargets)
+    } else {
+        $combinedTargets = @()
+        foreach ($item in ($orderedRegistryTargets + $nonReportRecentFiles + $unauditedDiagramFiles)) {
+            if ($item -and ($combinedTargets -notcontains $item)) { $combinedTargets += $item }
+        }
+        # Cap automatic backlog per night run to keep prompts bounded while always including all forced files
+        $maxAutoTargets = [Math]::Max(20, $regTargets.Forced.Count + $nonReportRecentFiles.Count)
+        if ($combinedTargets.Count -gt $maxAutoTargets) {
+            $allAuditTargets = @($combinedTargets | Select-Object -First $maxAutoTargets)
+        } else {
+            $allAuditTargets = @($combinedTargets)
+        }
+    }
     $auditOk = $false
     $needsRevision = $false
 
@@ -2224,6 +2985,9 @@ $compileStepText
     $sumOk = Invoke-HydrogenStandardAgy $summaryPrompt "Gece PDF Derleme + Gunluk Ozet ($dateTag)" 25
 
     if ($auditOk -and ((-not $needsRevision) -or $fixApplied)) {
+        $auditModelUsed = if ($Cfg.Models.AuditPrimary) { [string]$Cfg.Models.AuditPrimary } else { "gemini-4-neon-medium" }
+        $auditResTag = if ($needsRevision -and $fixApplied) { "fixed" } else { "passed" }
+        Update-AuditRegistryAfterRun -Registry $auditRegistry -AuditedPaths $allAuditTargets -ModelName $auditModelUsed -ResultStatus $auditResTag
         foreach ($tf in $diagramScanFiles) {
             if (Test-Path -LiteralPath $tf.FullName) {
                 $diagramState[$tf.FullName] = (Get-Item -LiteralPath $tf.FullName).LastWriteTimeUtc.ToString("o")
@@ -2677,6 +3441,14 @@ try {
     }
 
     if ($Mode -eq "NightPipeline") {
+        $limitGate = Test-NightWeeklyLimitSufficient "NightPipeline"
+        if (-not $limitGate.Allowed) {
+            $resetInfo = if (-not [string]::IsNullOrWhiteSpace($limitGate.ResetAtUtc)) { " (yenilenme UTC: $($limitGate.ResetAtUtc))" } else { "" }
+            $script:LiveSummary = "Gece Hattı (NightPipeline) atlandı: Gemini haftalık kalan limit %$($limitGate.RemainingPct) < %$($limitGate.ThresholdPct)$resetInfo."
+            Update-LiveRunState -State "completed" -Percent 100 -StageTitle "Haftalık Limit Koruması" -StageDetail $limitGate.Reason -Summary $script:LiveSummary -EventLine "Haftalık limit %$($limitGate.ThresholdPct) altında olduğu için atlandı"
+            Send-AkeNotification -Config $Cfg -EventType "night_limit_skipped" -Title "Gece Kontrolü Atlandı (Limit Koruması)" -Message $script:LiveSummary
+            exit 0
+        }
         Write-Stage 1 6 10 "Klasör & Kuyruk Senkronizasyonu" "Ham materyal klasörleri ve öncelik kuyruğu güncelleniyor..."
         Sync-RawMaterialFolders
         [void](Update-PriorityQueue $WindowMinutes)
@@ -2754,11 +3526,37 @@ try {
         exit 0
     }
 
+    if ($Mode -eq "TerminologyAudit") {
+        $explicitTermTargets = @(Resolve-NormalizedTargetFiles $TargetFiles)
+        $onlyUnauditedFlag = ($explicitTermTargets.Count -eq 0)
+        [void](Run-TerminologyAudit -OnlyUnaudited $onlyUnauditedFlag -ExplicitFiles $explicitTermTargets -CourseFilter $Course)
+        if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
+            $script:LiveSummary = "Terminoloji denetimi (TerminologyAudit) tamamlandı."
+        }
+        exit 0
+    }
+
     if ($Mode -eq "DailyAudit") {
-        Write-Stage 1 5 10 "Klasör & Dağınık Dosya Triyajı" "Denetim öncesi ham materyaller ve kökteki dosyalar taranıyor..."
-        Sync-RawMaterialFolders
-        [void](Update-PriorityQueue $WindowMinutes)
-        $doneAuditTriage = Invoke-ScatteredAndMediaTriage 5
+        $hasExplicitTargets = ((Resolve-NormalizedTargetFiles $TargetFiles).Count -gt 0)
+        if (-not $hasExplicitTargets) {
+            $limitGate = Test-NightWeeklyLimitSufficient "DailyAudit"
+            if (-not $limitGate.Allowed) {
+                $resetInfo = if (-not [string]::IsNullOrWhiteSpace($limitGate.ResetAtUtc)) { " (yenilenme UTC: $($limitGate.ResetAtUtc))" } else { "" }
+                $script:LiveSummary = "Gece denetimi (DailyAudit) atlandı: Gemini haftalık kalan limit %$($limitGate.RemainingPct) < %$($limitGate.ThresholdPct)$resetInfo."
+                Update-LiveRunState -State "completed" -Percent 100 -StageTitle "Haftalık Limit Koruması" -StageDetail $limitGate.Reason -Summary $script:LiveSummary -EventLine "Haftalık limit %$($limitGate.ThresholdPct) altında olduğu için atlandı"
+                Send-AkeNotification -Config $Cfg -EventType "night_limit_skipped" -Title "Gece Denetimi Atlandı (Limit Koruması)" -Message $script:LiveSummary
+                exit 0
+            }
+        }
+        $doneAuditTriage = 0
+        if (-not $hasExplicitTargets) {
+            Write-Stage 1 5 10 "Klasör & Dağınık Dosya Triyajı" "Denetim öncesi ham materyaller ve kökteki dosyalar taranıyor..."
+            Sync-RawMaterialFolders
+            [void](Update-PriorityQueue $WindowMinutes)
+            $doneAuditTriage = Invoke-ScatteredAndMediaTriage 5
+        } else {
+            Write-Stage 1 5 10 "Hedefli Anlık Denetim" "Seçili dosyalar doğrudan denetim hattına alınıyor..."
+        }
         Run-DailyAudit
         if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
             $script:LiveSummary = "Gece denetimi (DailyAudit) tamamlandı (triyaj=$doneAuditTriage)."
