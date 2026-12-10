@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime
 import json
 import logging
 import os
+import re
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -29,8 +33,89 @@ if str(TELEGRAM_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(TELEGRAM_PKG_DIR))
 
 import action_router
+import dev_sessions
+import tg_formatter
 
 logger = logging.getLogger("ake.telegram.bot")
+
+_TRANSCRIPT_LOCK = threading.Lock()
+_TRANSCRIPT_FILENAME = "telegram-messages.jsonl"
+_PHOTO_QA_CAPTION_RE = re.compile(
+    r"(?i)([çc][oö]z|anlat|a[çc][ıi]kla|nedir|nas[ıi]l|neden|bak\b|incele|kontrol|yorumla|do[gğ]ru\s*mu|yanl[ıi][sş]|hesapla|[oö]zetle|soru|yard[ıi]m|\?)"
+)
+_MEDIA_GROUP_BUFFER: Dict[str, Dict[str, Any]] = {}
+_RESPONSE_META_KEYS = (
+    "route",
+    "intent",
+    "action",
+    "model",
+    "course",
+    "clear_chat",
+    "staged",
+    "inbox_token",
+    "send_document_path",
+    "error",
+)
+
+
+def _compact_buttons(buttons: Optional[List[List[Dict[str, str]]]]) -> Optional[List[List[str]]]:
+    if not buttons:
+        return None
+    out: List[List[str]] = []
+    for row in buttons:
+        labels = [str(b.get("text") or "").strip() for b in row if str(b.get("text") or "").strip()]
+        if labels:
+            out.append(labels)
+    return out or None
+
+
+def _append_chat_transcript(
+    state_dir: Any,
+    *,
+    event: str,
+    user_id: Optional[int],
+    chat_id: Any,
+    message_id: Optional[int],
+    request: Dict[str, Any],
+    res: Optional[Dict[str, Any]],
+    elapsed_ms: Optional[int] = None,
+) -> None:
+    """Persist user request + bot response pairs to `state_dir/telegram-messages.jsonl`."""
+    try:
+        sd = Path(str(state_dir)).resolve()
+        sd.mkdir(parents=True, exist_ok=True)
+        out_path = sd / _TRANSCRIPT_FILENAME
+
+        resp_payload: Optional[Dict[str, Any]] = None
+        if isinstance(res, dict):
+            resp_text = str(res.get("text") or res.get("message") or "")
+            meta = {k: res[k] for k in _RESPONSE_META_KEYS if k in res and res[k] is not None}
+            resp_payload = {
+                "ok": res.get("ok"),
+                "text": resp_text,
+            }
+            btn_labels = _compact_buttons(res.get("buttons"))
+            if btn_labels:
+                resp_payload["buttons"] = btn_labels
+            if meta:
+                resp_payload["meta"] = meta
+
+        record: Dict[str, Any] = {
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "event": event,
+            "user_id": user_id,
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "elapsed_ms": elapsed_ms,
+            "request": request,
+            "response": resp_payload,
+        }
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with _TRANSCRIPT_LOCK:
+            with out_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception as exc:
+        logger.warning("Failed to append Telegram transcript: %s", exc)
 
 
 def _to_inline_markup(buttons: Optional[List[List[Dict[str, str]]]]) -> Any:
@@ -129,7 +214,7 @@ def check_runtime_readiness(
 
 
 def _send_chunked_text(text: str, max_len: int = 3900) -> List[str]:
-    clean = str(text or "").strip() or "(Boş yanıt)"
+    clean = tg_formatter.format_for_telegram(str(text or "")) or "(Boş yanıt)"
     if len(clean) <= max_len:
         return [clean]
     chunks: List[str] = []
@@ -173,12 +258,28 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
             return
         raw_cmd = msg.text.strip().split()[0]
         cmd_name = raw_cmd.lstrip("/").split("@", 1)[0].lower()
+        reply_msg = getattr(msg, "reply_to_message", None)
+        reply_text = (
+            str(getattr(reply_msg, "text", None) or getattr(reply_msg, "caption", None) or "").strip()
+            if reply_msg is not None
+            else None
+        )
+        if cmd_name in ("gelistir", "bakim"):
+            try:
+                if update.effective_chat is not None:
+                    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+                if getattr(context, "args", None):
+                    await msg.reply_text("🛠️ Geliştirme/bakım oturumu başlatıldı (Neon → Sonnet → Opus zinciri, 15 dk zaman aşımı). Sonuç veya soru oluştuğunda buraya düşecek...")
+            except Exception:
+                pass
+        t0 = time.monotonic()
         res = await asyncio.to_thread(
             action_router.handle_command,
             cmd_name,
             user_id=uid,
             allowed_user_id_raw=allowed_raw,
             args=list(getattr(context, "args", None) or []),
+            reply_to_text=reply_text,
             msg_dt=getattr(msg, "date", None),
             stale_minutes=stale_min,
             dashboard_url=dash_url,
@@ -186,13 +287,73 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
             workspace_root=ws_root,
             chat_id=getattr(update.effective_chat, "id", None),
         )
+        _append_chat_transcript(
+            state_dir,
+            event="command",
+            user_id=uid,
+            chat_id=getattr(update.effective_chat, "id", None),
+            message_id=getattr(msg, "message_id", None),
+            request={
+                "command": cmd_name,
+                "text": msg.text,
+                "args": list(getattr(context, "args", None) or []),
+                "reply_to": reply_text,
+            },
+            res=res if isinstance(res, dict) else None,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
         if res is None:
+            return
+        if res.get("clear_chat") and update.effective_chat is not None:
+            # Best-effort cleanup of recent chat messages (Telegram allows deleting messages <48h old)
+            try:
+                cur_msg_id = int(getattr(msg, "message_id", 0) or 0)
+                if cur_msg_id > 0:
+                    start_id = max(1, cur_msg_id - 99)
+                    ids_to_del = list(range(start_id, cur_msg_id + 1))
+                    try:
+                        await context.bot.delete_messages(
+                            chat_id=update.effective_chat.id,
+                            message_ids=ids_to_del,
+                        )
+                    except Exception:
+                        for mid in reversed(ids_to_del[-40:]):
+                            try:
+                                await context.bot.delete_message(
+                                    chat_id=update.effective_chat.id,
+                                    message_id=mid,
+                                )
+                            except Exception:
+                                pass
+            except Exception as exc:
+                logger.warning("Chat cleanup warning: %s", exc)
+            markup = _to_inline_markup(res.get("buttons"))
+            chunks = _send_chunked_text(res.get("text") or res.get("message") or "")
+            for idx, chunk in enumerate(chunks):
+                reply_markup = markup if idx == len(chunks) - 1 else None
+                await context.bot.send_message(
+                    chat_id=update.effective_chat.id,
+                    text=chunk,
+                    reply_markup=reply_markup,
+                )
             return
         markup = _to_inline_markup(res.get("buttons"))
         chunks = _send_chunked_text(res.get("text") or res.get("message") or "")
+        dev_sid = str(res.get("dev_session_id") or "").strip()
+        agent_cid = str(res.get("agent_conversation_id") or "").strip()
         for idx, chunk in enumerate(chunks):
             reply_markup = markup if idx == len(chunks) - 1 else None
-            await msg.reply_text(chunk, reply_markup=reply_markup)
+            sent_m = await msg.reply_text(chunk, reply_markup=reply_markup)
+            if dev_sid and sent_m is not None:
+                dev_sessions.register_bot_message_id(state_dir, dev_sid, getattr(sent_m, "message_id", None))
+            if agent_cid and sent_m is not None:
+                dev_sessions.register_agent_bot_message_id(state_dir, agent_cid, getattr(sent_m, "message_id", None))
+        if res.get("restart_bot") or res.get("restart_dashboard"):
+            dev_sessions.schedule_delayed_restart(
+                restart_bot=bool(res.get("restart_bot")),
+                restart_dashboard=bool(res.get("restart_dashboard")),
+                delay_sec=3,
+            )
 
     async def on_callback(update: Any, context: Any) -> None:
         _ = context
@@ -201,26 +362,211 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
         if uid is None or query is None:
             return
         msg = getattr(query, "message", None)
+        cb_data = str(getattr(query, "data", "") or "")
+        if cb_data.startswith("dv:rp:"):
+            try:
+                await query.answer(text="⏳ Seçiminiz agy oturumuna iletiliyor...")
+                if update.effective_chat is not None:
+                    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+            except Exception:
+                pass
+        t0 = time.monotonic()
         res = await asyncio.to_thread(
             action_router.handle_callback,
-            str(getattr(query, "data", "") or ""),
+            cb_data,
             user_id=uid,
             allowed_user_id_raw=allowed_raw,
             dashboard_url=dash_url,
+            state_dir=state_dir,
+            workspace_root=ws_root,
             msg_dt=getattr(msg, "date", None),
             stale_minutes=stale_min,
             chat_id=getattr(update.effective_chat, "id", None),
         )
+        _append_chat_transcript(
+            state_dir,
+            event="callback",
+            user_id=uid,
+            chat_id=getattr(update.effective_chat, "id", None),
+            message_id=getattr(msg, "message_id", None) if msg is not None else None,
+            request={"callback_data": cb_data},
+            res=res if isinstance(res, dict) else None,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
         if res is None:
             return
-        await query.answer(text=(res.get("message") or "İşlem tamamlandı")[:180])
+        if not cb_data.startswith("dv:rp:"):
+            await query.answer(text=(res.get("message") or "İşlem tamamlandı")[:180])
         markup = _to_inline_markup(res.get("buttons"))
         reply_txt = res.get("text") or res.get("message") or "Tamamlandı."
+        dev_sid = str(res.get("dev_session_id") or "").strip()
+        agent_cid = str(res.get("agent_conversation_id") or "").strip()
         if msg is not None:
-            await msg.reply_text(reply_txt[:3900], reply_markup=markup)
+            chunks = _send_chunked_text(reply_txt)
+            edited_in_place = False
+            if res.get("edit_message") and len(chunks) == 1:
+                try:
+                    await query.edit_message_text(chunks[0], reply_markup=markup)
+                    edited_in_place = True
+                except Exception as exc:
+                    if "message is not modified" in str(exc).lower():
+                        edited_in_place = True
+                    else:
+                        logger.warning("In-place edit failed, falling back to reply_text: %s", exc)
+            if not edited_in_place:
+                for idx, chunk in enumerate(chunks):
+                    reply_markup = markup if idx == len(chunks) - 1 else None
+                    sent_m = await msg.reply_text(chunk, reply_markup=reply_markup)
+                    if dev_sid and sent_m is not None:
+                        dev_sessions.register_bot_message_id(state_dir, dev_sid, getattr(sent_m, "message_id", None))
+                    if agent_cid and sent_m is not None:
+                        dev_sessions.register_agent_bot_message_id(state_dir, agent_cid, getattr(sent_m, "message_id", None))
+            doc_path = res.get("send_document_path")
+            if doc_path and Path(str(doc_path)).is_file():
+                try:
+                    with open(str(doc_path), "rb") as doc_fh:
+                        await msg.reply_document(document=doc_fh, filename=Path(str(doc_path)).name)
+                except Exception as exc:
+                    logger.warning("Failed to send compiled PDF document '%s': %s", doc_path, exc)
+        if res.get("restart_bot") or res.get("restart_dashboard"):
+            dev_sessions.schedule_delayed_restart(
+                restart_bot=bool(res.get("restart_bot")),
+                restart_dashboard=bool(res.get("restart_dashboard")),
+                delay_sec=3,
+            )
+
+    async def _process_media_qa(
+        *,
+        uid: int,
+        chat_id: Any,
+        anchor_msg: Any,
+        caption: str,
+        items: List[Dict[str, Any]],
+        context: Any,
+    ) -> None:
+        media_dir = Path(str(state_dir)).resolve() / "telegram_chat_media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        saved_paths: List[str] = []
+        for idx, it in enumerate(items, start=1):
+            ext = Path(str(it["file_name"])).suffix.lower() or ".jpg"
+            out_p = media_dir / f"chat_{stamp}_{idx}_{it['file_id'][:8]}{ext}"
+            out_p.write_bytes(it["raw_bytes"])
+            saved_paths.append(str(out_p))
+
+        try:
+            if chat_id is not None:
+                await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+        except Exception:
+            pass
+
+        t0 = time.monotonic()
+        res = await asyncio.to_thread(
+            action_router.handle_health_chat,
+            caption,
+            user_id=uid,
+            allowed_user_id_raw=allowed_raw,
+            config=runtime_cfg,
+            dashboard_url=dash_url,
+            state_dir=state_dir,
+            workspace_root=ws_root,
+            msg_dt=getattr(anchor_msg, "date", None),
+            stale_minutes=stale_min,
+            execute=True,
+            chat_id=chat_id,
+            attached_files=saved_paths,
+        )
+        _append_chat_transcript(
+            state_dir,
+            event="media_qa",
+            user_id=uid,
+            chat_id=chat_id,
+            message_id=getattr(anchor_msg, "message_id", None),
+            request={
+                "caption": caption,
+                "files": [Path(p).name for p in saved_paths],
+                "count": len(saved_paths),
+            },
+            res=res if isinstance(res, dict) else None,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
+        if res is None:
+            return
+        markup = _to_inline_markup(res.get("buttons"))
+        chunks = _send_chunked_text(res.get("text") or res.get("message") or "")
+        for idx, chunk in enumerate(chunks):
+            reply_markup = markup if idx == len(chunks) - 1 else None
+            await anchor_msg.reply_text(chunk, reply_markup=reply_markup)
+
+    async def _stage_single_media_item(
+        *,
+        uid: int,
+        chat_id: Any,
+        msg: Any,
+        item: Dict[str, Any],
+    ) -> None:
+        t0 = time.monotonic()
+        res = await asyncio.to_thread(
+            action_router.stage_telegram_inbox_file,
+            user_id=uid,
+            allowed_user_id_raw=allowed_raw,
+            workspace_root=ws_root,
+            dashboard_url=dash_url,
+            file_name=item["file_name"],
+            file_size=len(item["raw_bytes"]),
+            mime_type=item["mime_type"],
+            kind=item["kind"],
+            caption=item["caption"],
+            file_bytes=item["raw_bytes"],
+            file_id=item["file_id"],
+            chat_id=chat_id,
+        )
+        _append_chat_transcript(
+            state_dir,
+            event="media",
+            user_id=uid,
+            chat_id=chat_id,
+            message_id=getattr(msg, "message_id", None),
+            request={
+                "kind": item["kind"],
+                "file_name": item["file_name"],
+                "file_size": len(item["raw_bytes"]),
+                "mime_type": item["mime_type"],
+                "caption": item["caption"],
+            },
+            res=res if isinstance(res, dict) else None,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
+        if res is None:
+            return
+        markup = _to_inline_markup(res.get("buttons"))
+        await msg.reply_text(str(res.get("text") or res.get("message") or "")[:3900], reply_markup=markup)
+
+        inbox_token = res.get("inbox_token")
+        if res.get("staged") and inbox_token:
+            async def _auto_finalize_after_timeout(tok: str) -> None:
+                await asyncio.sleep(120)
+                auto_res = await asyncio.to_thread(
+                    action_router.finalize_telegram_inbox_file,
+                    workspace_root=ws_root,
+                    dashboard_url=dash_url,
+                    token=tok,
+                    course=None,
+                    auto_timeout=True,
+                )
+                if auto_res is not None:
+                    try:
+                        auto_markup = _to_inline_markup(auto_res.get("buttons"))
+                        await msg.reply_text(
+                            str(auto_res.get("text") or auto_res.get("message") or "")[:3900],
+                            reply_markup=auto_markup,
+                        )
+                    except Exception:
+                        pass
+
+            asyncio.create_task(_auto_finalize_after_timeout(str(inbox_token)))
 
     async def on_document_or_photo(update: Any, context: Any) -> None:
-        _ = context
         uid = _is_private_authorized(update, allowed_raw)
         if uid is None:
             return
@@ -231,6 +577,8 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
         doc = getattr(msg, "document", None)
         photos = getattr(msg, "photo", None)
         caption = str(getattr(msg, "caption", "") or "").strip()
+        media_group_id = str(getattr(msg, "media_group_id", "") or "").strip()
+        chat_id = getattr(update.effective_chat, "id", None)
 
         if doc is not None:
             file_name = str(getattr(doc, "file_name", None) or "telegram_document.pdf")
@@ -257,28 +605,72 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
 
         tg_file = await tg_file_obj.get_file()
         raw_bytes = bytes(await tg_file.download_as_bytearray())
-        res = await asyncio.to_thread(
-            action_router.handle_file_message,
-            user_id=uid,
-            allowed_user_id_raw=allowed_raw,
-            file_name=file_name,
-            file_size=len(raw_bytes),
-            mime_type=mime_type,
-            kind=kind,
-            caption=caption,
-            file_bytes=raw_bytes,
-            file_id=file_id,
-            msg_dt=getattr(msg, "date", None),
-            stale_minutes=stale_min,
-            dashboard_url=dash_url,
-            chat_id=getattr(update.effective_chat, "id", None),
-        )
-        if res is None:
+        item = {
+            "file_name": file_name,
+            "raw_bytes": raw_bytes,
+            "mime_type": mime_type,
+            "kind": kind,
+            "caption": caption,
+            "file_id": file_id,
+            "msg": msg,
+        }
+
+        # Group multi-photo albums together (1.2s debounce) so all photos + shared caption are processed as one turn
+        if media_group_id:
+            buf = _MEDIA_GROUP_BUFFER.get(media_group_id)
+            if buf is None:
+                buf = {"items": [], "caption": "", "anchor_msg": msg, "uid": uid, "chat_id": chat_id}
+                _MEDIA_GROUP_BUFFER[media_group_id] = buf
+
+                async def _flush_media_group(mgid: str) -> None:
+                    await asyncio.sleep(1.2)
+                    g = _MEDIA_GROUP_BUFFER.pop(mgid, None)
+                    if not g or not g["items"]:
+                        return
+                    g_cap = str(g.get("caption") or "").strip()
+                    if g_cap and _PHOTO_QA_CAPTION_RE.search(g_cap):
+                        await _process_media_qa(
+                            uid=g["uid"],
+                            chat_id=g["chat_id"],
+                            anchor_msg=g["anchor_msg"],
+                            caption=g_cap,
+                            items=g["items"],
+                            context=context,
+                        )
+                    else:
+                        for it in g["items"]:
+                            if g_cap and not it["caption"]:
+                                it["caption"] = g_cap
+                            await _stage_single_media_item(
+                                uid=g["uid"],
+                                chat_id=g["chat_id"],
+                                msg=it["msg"],
+                                item=it,
+                            )
+
+                asyncio.create_task(_flush_media_group(media_group_id))
+
+            buf["items"].append(item)
+            if caption and not buf["caption"]:
+                buf["caption"] = caption
+                buf["anchor_msg"] = msg
             return
-        await msg.reply_text(str(res.get("text") or res.get("message") or "")[:3900])
+
+        # Single photo with a question/solve/explain caption -> answer directly via Read-Free Workspace Agent!
+        if kind == "photo" and caption and _PHOTO_QA_CAPTION_RE.search(caption):
+            await _process_media_qa(
+                uid=uid,
+                chat_id=chat_id,
+                anchor_msg=msg,
+                caption=caption,
+                items=[item],
+                context=context,
+            )
+            return
+
+        await _stage_single_media_item(uid=uid, chat_id=chat_id, msg=msg, item=item)
 
     async def on_text_chat(update: Any, context: Any) -> None:
-        _ = context
         uid = _is_private_authorized(update, allowed_raw)
         if uid is None:
             return
@@ -291,12 +683,20 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
             if reply_msg is not None
             else None
         )
+        chat_id = getattr(update.effective_chat, "id", None)
+        try:
+            if chat_id is not None:
+                await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+        except Exception:
+            pass
+        t0 = time.monotonic()
         res = await asyncio.to_thread(
             action_router.handle_health_chat,
             msg.text,
             user_id=uid,
             allowed_user_id_raw=allowed_raw,
             reply_to_text=reply_text,
+            reply_to_message_id=getattr(reply_msg, "message_id", None) if reply_msg is not None else None,
             config=runtime_cfg,
             dashboard_url=dash_url,
             state_dir=state_dir,
@@ -304,14 +704,113 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
             msg_dt=getattr(msg, "date", None),
             stale_minutes=stale_min,
             execute=True,
-            chat_id=getattr(update.effective_chat, "id", None),
+            chat_id=chat_id,
+        )
+        _append_chat_transcript(
+            state_dir,
+            event="text",
+            user_id=uid,
+            chat_id=chat_id,
+            message_id=getattr(msg, "message_id", None),
+            request={
+                "text": msg.text,
+                "reply_to": reply_text,
+            },
+            res=res if isinstance(res, dict) else None,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
         )
         if res is None:
             return
-        for chunk in _send_chunked_text(res.get("text") or res.get("message") or ""):
-            await msg.reply_text(chunk)
+        if res.get("clear_chat") and update.effective_chat is not None:
+            # Best-effort cleanup of recent chat messages (Telegram allows deleting messages <48h old)
+            try:
+                cur_msg_id = int(getattr(msg, "message_id", 0) or 0)
+                if cur_msg_id > 0:
+                    start_id = max(1, cur_msg_id - 99)
+                    ids_to_del = list(range(start_id, cur_msg_id + 1))
+                    try:
+                        await context.bot.delete_messages(
+                            chat_id=update.effective_chat.id,
+                            message_ids=ids_to_del,
+                        )
+                    except Exception:
+                        for mid in reversed(ids_to_del[-40:]):
+                            try:
+                                await context.bot.delete_message(
+                                    chat_id=update.effective_chat.id,
+                                    message_id=mid,
+                                )
+                            except Exception:
+                                pass
+            except Exception as exc:
+                logger.warning("Chat cleanup warning: %s", exc)
+            markup = _to_inline_markup(res.get("buttons"))
+            chunks = _send_chunked_text(res.get("text") or res.get("message") or "")
+            for idx, chunk in enumerate(chunks):
+                reply_markup = markup if idx == len(chunks) - 1 else None
+                await context.bot.send_message(
+                    chat_id=update.effective_chat.id,
+                    text=chunk,
+                    reply_markup=reply_markup,
+                )
+            return
+        markup = _to_inline_markup(res.get("buttons"))
+        chunks = _send_chunked_text(res.get("text") or res.get("message") or "")
+        dev_sid = str(res.get("dev_session_id") or "").strip()
+        agent_cid = str(res.get("agent_conversation_id") or "").strip()
+        for idx, chunk in enumerate(chunks):
+            reply_markup = markup if idx == len(chunks) - 1 else None
+            sent_m = await msg.reply_text(chunk, reply_markup=reply_markup)
+            if dev_sid and sent_m is not None:
+                dev_sessions.register_bot_message_id(state_dir, dev_sid, getattr(sent_m, "message_id", None))
+            if agent_cid and sent_m is not None:
+                dev_sessions.register_agent_bot_message_id(state_dir, agent_cid, getattr(sent_m, "message_id", None))
+        doc_path = res.get("send_document_path")
+        if doc_path and Path(str(doc_path)).is_file():
+            try:
+                with open(str(doc_path), "rb") as doc_fh:
+                    await msg.reply_document(document=doc_fh, filename=Path(str(doc_path)).name)
+            except Exception as exc:
+                logger.warning("Failed to send document '%s': %s", doc_path, exc)
+        if res.get("restart_bot") or res.get("restart_dashboard"):
+            dev_sessions.schedule_delayed_restart(
+                restart_bot=bool(res.get("restart_bot")),
+                restart_dashboard=bool(res.get("restart_dashboard")),
+                delay_sec=3,
+            )
 
-    app = Application.builder().token(bot_token).build()
+    async def _post_init(application: Any) -> None:
+        try:
+            from telegram import BotCommand  # type: ignore
+
+            await application.bot.set_my_commands(
+                [
+                    BotCommand("gelistir", "İki yönlü agy geliştirme oturumu aç"),
+                    BotCommand("bakim", "İki yönlü agy bakım/teşhis oturumu aç"),
+                    BotCommand("oturumlar", "Son 5 geliştirme ve 10 ajan oturumunu listele / devam et"),
+                    BotCommand("bitir", "Aktif geliştirme veya ajan oturumunu kapat"),
+                    BotCommand("ajan", "Görevi ajana devret (Hydrogen / Neon seçimi)"),
+                    BotCommand("model", "Sohbet ve soru çözümü modelini seç"),
+                    BotCommand("iptal", "Bekleyen dosyayı iptal et / kuyruktan çıkar / durdur"),
+                    BotCommand("ara", "FTS5 ile tüm ders notlarında ara"),
+                    BotCommand("kota", "Haftalık ve 5 saatlik agy limitini göster"),
+                    BotCommand("durum", "Sistem, kilit, kota ve kuyruk özeti"),
+                    BotCommand("denetim", "Gece denetimi (DailyAudit) bekleyenler"),
+                    BotCommand("paket", "Sınav paketlerini listele ve PDF derle"),
+                    BotCommand("takvim", "Yaklaşan ödev ve proje teslimleri"),
+                    BotCommand("kuyruk", "Öncelik kuyruğu (FastLane / HeavyLane)"),
+                    BotCommand("onaylar", "Bekleyen staging, inceleme ve karantina"),
+                    BotCommand("geri_al", "Son 5 Git snapshot ve tek tıkla geri al"),
+                    BotCommand("son", "Son oturumlar ve log satırları"),
+                    BotCommand("gece_baslat", "NightPipeline gece hattını başlat"),
+                    BotCommand("temizle", "Sohbet geçmişini ve bağlamı temizle"),
+                    BotCommand("help", "Tüm komutları ve özellikleri göster"),
+                ]
+            )
+        except Exception as exc:
+            logger.warning("Could not register Telegram slash command menu: %s", exc)
+
+    app = Application.builder().token(bot_token).post_init(_post_init).build()
     for cmd_name in sorted(action_router.TIER1_COMMANDS):
         app.add_handler(CommandHandler(cmd_name, on_command))
     app.add_handler(CallbackQueryHandler(on_callback))
@@ -397,6 +896,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    # Expose the active profile to router/dev-session helpers (no hard-coded paths in core).
+    if args.config:
+        _cfg_abs = Path(args.config).resolve()
+        os.environ.setdefault("AKE_CONFIG", str(_cfg_abs))
+        try:
+            _ws_root = str(action_router.load_yaml_file(_cfg_abs).get("workspace_root") or "").strip()
+            if _ws_root:
+                os.environ.setdefault("AKE_WORKSPACE_ROOT", _ws_root)
+        except Exception:
+            pass
 
     readiness = check_runtime_readiness(config_arg=args.config, env_path=args.env)
     if args.check_config:

@@ -580,8 +580,13 @@ def _match_course_from_hints(courses: Sequence[str], explicit_course: str, *text
         tokens = [c.lower(), c.lower().replace("_", ""), c.lower().replace("_", " ")]
         if any(tok and tok in haystack for tok in tokens):
             return c
+    # Also match 3-digit course numbers (e.g. "101f26phase1.pdf" -> "XX_101")
+    for c in courses:
+        digits = re.sub(r"[^0-9]", "", c)
+        if len(digits) >= 3 and re.search(rf"(?<!\d){re.escape(digits)}(?!\d)", haystack):
+            return c
 
-    return str(courses[0]) if courses else "General"
+    return ""
 
 
 def handle_telegram_ingest(
@@ -621,6 +626,12 @@ def handle_telegram_ingest(
         raw_name or (Path(local_path_raw).name if local_path_raw else "telegram_upload.pdf")
     )
     course = _match_course_from_hints(courses, explicit_course, caption, safe_name)
+    if not course:
+        return 400, {
+            "ok": False,
+            "needs_course": True,
+            "message": "Hedef ders belirlenemedi (varsayılan ders ataması kapalı). Lütfen önce doğru dersi seçin.",
+        }
 
     if course and (course in courses or _SAFE_COURSE_RE.fullmatch(course)):
         dest_dir = (root_dir / course / "00_Ham_Materyaller" / "Islenmeyi_Bekleyenler").resolve()
