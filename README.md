@@ -57,6 +57,7 @@ AKE drives two isolated CLI engines so their quotas never drain each other:
 - **`agy`** handles homework, topic notes, LaTeX compilation, night audits, terminology checks and automation maintenance.
 - **Claude Code (`claude.exe`)** handles project phases and project report audits. A model spec of the form `claude:<model>:<effort>` (e.g. `claude:opus:medium`) in `config.yaml → models.*` makes `watcher.ps1`, `audit_api.py` and the Telegram router run `claude -p ... --model <m> --effort <e> --output-format json`, parse `session_id` / `result` / `is_error`, and record `claude --resume <id>` in `oturumlar.json`.
 - A Claude rate/usage-limit error writes `.claude-quota-pause.json` (20 min) and the chain falls back to the next model.
+- **Claude as backup for agy chains:** a `claude:` model listed after agy models (e.g. `light_fallbacks: [..., claude:haiku]`) runs only through `_claude_backup_gate`: real `/usage` must leave at least `models.claude_backup.min_session_remaining_pct` (5-hour, default 40) and `min_weekly_remaining_pct` (default 30), and the backup's own booked share (`claude-yedek-kota.json`) must stay under `max_session_pct` (15) and `max_week_pct` (10). Project quota always wins. Night chains get no Claude backup.
 
 ## Project Scheduler (`ProjectLoop`)
 

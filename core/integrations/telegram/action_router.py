@@ -4989,6 +4989,90 @@ def _parse_agy_json_output(raw_stdout: str) -> Tuple[Optional[str], Optional[str
     return text, None
 
 
+_BACKUP_LOCK = threading.Lock()
+
+
+def _backup_settings() -> Tuple[Dict[str, Any], Optional[Path]]:
+    """`models.claude_backup` settings and the state dir (for the backup ledger)."""
+    cfg_path = resolve_config_path(None)
+    cfg = load_yaml_file(cfg_path) if cfg_path else {}
+    models_cfg = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
+    bk = models_cfg.get("claude_backup") if isinstance(models_cfg.get("claude_backup"), dict) else {}
+    ws = str(cfg.get("workspace_root") or os.environ.get("AKE_WORKSPACE_ROOT") or "").strip()
+    state = Path(ws) / ".agent" / "scripts" if ws else None
+    return bk, (state if state is not None and state.is_dir() else None)
+
+
+def _backup_num(bk: Dict[str, Any], key: str, default: float) -> float:
+    try:
+        return float(bk.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _claude_backup_gate(claude_exe_cfg: str) -> Tuple[bool, str, Dict[str, Any]]:
+    """Decide whether a `claude:` model may run as a BACKUP for an agy chain.
+
+    Claude quota belongs to projects first, so a backup runs only when both real `/usage`
+    windows have room (5-hour and weekly) and the backup's own booked share in each window
+    is under its cap. Returns (allowed, reason, context-for-booking).
+    """
+    bk, state_dir = _backup_settings()
+    if bk.get("enabled") is False:
+        return False, "claude yedegi kapali", {}
+    st = fetch_claude_usage_status(claude_exe_cfg, state_dir=state_dir, timeout=20)
+    s_rem, w_rem = st.get("session_remaining_pct"), st.get("weekly_remaining_pct")
+    if s_rem is None or w_rem is None:
+        return False, "claude kotasi okunamadi", {}
+    min_s = _backup_num(bk, "min_session_remaining_pct", 40)
+    min_w = _backup_num(bk, "min_weekly_remaining_pct", 30)
+    if s_rem < min_s:
+        return False, f"5 saatlik kalan %{s_rem} < %{min_s:g} (projelere ayrildi)", {}
+    if w_rem < min_w:
+        return False, f"haftalik kalan %{w_rem} < %{min_w:g} (projelere ayrildi)", {}
+    ledger_p = state_dir / "claude-yedek-kota.json" if state_dir else None
+    led = _read_json_safe(ledger_p, {}) if ledger_p else {}
+    if not isinstance(led, dict):
+        led = {}
+    s_key, w_key = str(st.get("session_reset") or ""), str(st.get("weekly_reset") or "")
+    s_used = float(led.get("session_used", 0)) if led.get("session_reset") == s_key else 0.0
+    w_used = float(led.get("week_used", 0)) if led.get("week_reset") == w_key else 0.0
+    max_s = _backup_num(bk, "max_session_pct", 15)
+    max_w = _backup_num(bk, "max_week_pct", 10)
+    if s_used >= max_s:
+        return False, f"yedek 5 saatlik payi doldu (%{s_used:g}/%{max_s:g})", {}
+    if w_used >= max_w:
+        return False, f"yedek haftalik payi doldu (%{w_used:g}/%{max_w:g})", {}
+    ctx = {
+        "ledger": ledger_p, "s_key": s_key, "w_key": w_key, "s_used": s_used, "w_used": w_used,
+        "s_before": st.get("session_used_pct"), "w_before": st.get("weekly_used_pct"),
+        # Other Claude jobs would pollute the before/after delta: then only the gates apply.
+        "bookable": (_count_claude_jobs() or 0) == 0,
+    }
+    return True, f"5s kalan %{s_rem}, haftalik kalan %{w_rem}", ctx
+
+
+def _claude_backup_book(claude_exe_cfg: str, ctx: Dict[str, Any]) -> None:
+    ledger_p = ctx.get("ledger")
+    if not ledger_p or not ctx.get("bookable"):
+        return
+    _, state_dir = _backup_settings()
+    st = fetch_claude_usage_status(claude_exe_cfg, state_dir=state_dir, timeout=20)
+    s_after, w_after = st.get("session_used_pct"), st.get("weekly_used_pct")
+    ds = max(0, (s_after or 0) - (ctx.get("s_before") or 0)) if s_after is not None else 0
+    dw = max(0, (w_after or 0) - (ctx.get("w_before") or 0)) if w_after is not None else 0
+    with _BACKUP_LOCK:
+        led = {
+            "session_reset": ctx["s_key"], "session_used": ctx["s_used"] + ds,
+            "week_reset": ctx["w_key"], "week_used": ctx["w_used"] + dw,
+            "updated": datetime.now().astimezone().isoformat(),
+        }
+        try:
+            Path(ledger_p).write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+
 def _kill_process_tree(pid: int) -> None:
     try:
         if os.name == "nt":
@@ -5092,6 +5176,13 @@ def _run_light_model_chain(
         exe_path = claude_exe_path if provider == "claude" else agy_exe_path
         if exe_path is None:
             continue
+        backup_ctx: Optional[Dict[str, Any]] = None
+        if provider == "claude" and runner is None and models and _parse_model_spec(models[0])[0] != "claude":
+            allowed, why, backup_ctx = _claude_backup_gate(claude_exe_cfg)
+            logger.info("Claude backup %s for %s: %s", "ALLOWED" if allowed else "BLOCKED", model_name, why)
+            if not allowed:
+                last_err = f"Claude yedegi kullanilmadi: {why}"
+                continue
         attempt_started = time.time()
         grace = min(20, max(10, timeout // 30)) if allow_tools else 0
         if provider == "claude":
@@ -5162,12 +5253,15 @@ def _run_light_model_chain(
             except OSError as exc:
                 rc, stdout, stderr = 1, "", str(exc)
 
+        if backup_ctx:
+            _claude_backup_book(claude_exe_cfg, backup_ctx)
         parsed_resp, parsed_cid = _parse_agy_json_output(stdout)
         if rc == 0 and parsed_resp:
             return {
                 "ok": True,
                 "executed": True,
                 "timed_out": False,
+                "backup": bool(backup_ctx is not None),
                 "provider": provider,
                 "model": model_name,
                 "response": parsed_resp,
