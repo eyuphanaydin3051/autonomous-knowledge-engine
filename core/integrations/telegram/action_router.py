@@ -4989,6 +4989,70 @@ def _parse_agy_json_output(raw_stdout: str) -> Tuple[Optional[str], Optional[str
     return text, None
 
 
+def _kill_process_tree(pid: int) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(pid)],
+                capture_output=True, timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.kill(pid, 9)
+    except Exception as exc:  # pragma: no cover - best effort
+        logger.warning("kill_process_tree(%s) failed: %s", pid, exc)
+
+
+def _run_watched_process(
+    args: List[str],
+    run_kwargs: Dict[str, Any],
+    *,
+    hard_timeout: int,
+    watchdog: Callable[[float], Optional[str]],
+    first_check_sec: int,
+    interval_sec: int,
+) -> Tuple[int, str, str, bool, str]:
+    """Run a long agent job under a progress watchdog instead of a fixed timeout.
+
+    The watchdog is called at `first_check_sec` and then every `interval_sec`; it returns None to
+    let the job continue or a short reason to stop it. `hard_timeout` is an absolute ceiling.
+    Returns (rc, stdout, stderr, stopped, stop_reason).
+    """
+    popen_kwargs = {k: v for k, v in run_kwargs.items() if k not in ("capture_output", "timeout")}
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs)
+    started = time.time()
+    next_check = float(max(5, first_check_sec))
+    stop_reason = ""
+    while True:
+        elapsed = time.time() - started
+        wait = max(1.0, min(next_check, float(hard_timeout)) - elapsed)
+        try:
+            out, err = proc.communicate(timeout=wait)
+            return proc.returncode, out or "", err or "", False, ""
+        except subprocess.TimeoutExpired:
+            pass
+        elapsed = time.time() - started
+        if elapsed >= hard_timeout:
+            stop_reason = f"mutlak ust sinir ({int(hard_timeout // 60)} dk)"
+            break
+        if elapsed >= next_check:
+            try:
+                verdict = watchdog(elapsed)
+            except Exception as exc:
+                logger.warning("Agent watchdog error (job continues): %s", exc)
+                verdict = None
+            if verdict:
+                stop_reason = str(verdict)
+                break
+            next_check = elapsed + max(5, interval_sec)
+    _kill_process_tree(proc.pid)
+    try:
+        out, err = proc.communicate(timeout=30)
+    except Exception:
+        out, err = "", ""
+    return 1, out or "", f"{err or ''}\n[watchdog] {stop_reason}".strip(), True, stop_reason
+
+
 def _run_light_model_chain(
     *,
     prompt: str,
@@ -5001,7 +5065,12 @@ def _run_light_model_chain(
     cwd: Optional[Union[str, Path]] = None,
     allow_tools: bool = False,
     stop_on_timeout: bool = False,
+    watchdog: Optional[Callable[[float], Optional[str]]] = None,
+    watch_first_sec: int = 900,
+    watch_interval_sec: int = 600,
 ) -> Dict[str, Any]:
+    """Run a model chain. With `watchdog` (Claude jobs only), `timeout` is the absolute ceiling and
+    the watchdog decides at each check whether the job keeps running."""
     agy_exe_path = "agy" if runner is not None else _resolve_agy_executable(agy_exe_cfg)
     claude_exe_path = "claude" if runner is not None else _resolve_claude_executable(claude_exe_cfg)
     if agy_exe_path is None and claude_exe_path is None:
@@ -5057,6 +5126,7 @@ def _run_light_model_chain(
                 args.extend(["--conversation", conversation_id])
 
         timed_out_exc = False
+        stop_reason = ""
         if runner is not None:
             rc, stdout, stderr = runner(args)
         else:
@@ -5074,8 +5144,18 @@ def _run_light_model_chain(
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             try:
-                proc = subprocess.run(args, **kwargs)
-                rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
+                if watchdog is not None and provider == "claude":
+                    rc, stdout, stderr, timed_out_exc, stop_reason = _run_watched_process(
+                        args,
+                        kwargs,
+                        hard_timeout=timeout,
+                        watchdog=watchdog,
+                        first_check_sec=watch_first_sec,
+                        interval_sec=watch_interval_sec,
+                    )
+                else:
+                    proc = subprocess.run(args, **kwargs)
+                    rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
             except subprocess.TimeoutExpired as exc:
                 timed_out_exc = True
                 rc, stdout, stderr = 1, "", str(exc)
@@ -5120,7 +5200,8 @@ def _run_light_model_chain(
                 "executed": True,
                 "timed_out": True,
                 "is_rate_limit": False,
-                "reason": "timeout",
+                "reason": "watchdog" if stop_reason else "timeout",
+                "watchdog_reason": stop_reason,
                 "model": model_name,
                 "response": None,
                 "conversation_id": last_cid,

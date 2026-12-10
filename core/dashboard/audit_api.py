@@ -1577,10 +1577,18 @@ def _run_post_pdf_audit_stage(
     }
 
 
-DEFAULT_PROJECT_JOB_TIMEOUT_SEC = 5400  # project phases: 90 min (homework jobs keep 900 s)
+DEFAULT_PROJECT_HARD_CAP_SEC = 10800      # absolute ceiling for a watched project job (3 h)
+DEFAULT_PROJECT_WATCH_FIRST_SEC = 900     # first progress check after 15 min
+DEFAULT_PROJECT_WATCH_INTERVAL_SEC = 600  # then every 10 min
+DEFAULT_WATCH_JUDGE_MODELS = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"]
 
 
 def _recover_claude_session_id(started_ts: float, task_prompt: str) -> Optional[str]:
+    path = _find_claude_job_transcript(started_ts, task_prompt)
+    return path.stem if path is not None else None
+
+
+def _find_claude_job_transcript(started_ts: float, task_prompt: str) -> Optional[Path]:
     """Find the Claude Code session of a killed `claude -p` job from its `.jsonl` transcript.
 
     `--output-format json` prints `session_id` only at the very end, so a job killed by a
@@ -1618,11 +1626,195 @@ def _recover_claude_session_id(started_ts: float, task_prompt: str) -> Optional[
                         )
                     text = re.sub(r"\s+", " ", str(content or "")).strip()
                     if text.startswith(head):
-                        return p.stem
+                        return p
                     break
         except OSError:
             continue
     return None
+
+
+class _ProjectJobWatchdog:
+    """Progress watchdog for a headless `claude -p` project job.
+
+    Called by `_run_watched_process` at each check. 0-token signals first: live transcript growth,
+    idle time, repeated identical tool calls, consecutive tool errors and the real `/usage` delta
+    against the phase budget. Only when those are inconclusive it asks a cheap agy model (Hydrogen)
+    to read the recent steps. Returns None (keep running) or a short stop reason.
+    """
+
+    def __init__(
+        self,
+        *,
+        started: float,
+        task_prompt: str,
+        state_dir: Path,
+        claude_exe_cfg: str,
+        agy_exe_cfg: str,
+        project_file: Optional[Path],
+        judge_models: Sequence[str],
+        idle_stop_sec: int = 900,
+        idle_doubt_sec: int = 420,
+    ) -> None:
+        self.started = started
+        self.task_prompt = task_prompt
+        self.state_dir = state_dir
+        self.claude_exe_cfg = claude_exe_cfg
+        self.agy_exe_cfg = agy_exe_cfg
+        self.judge_models = [m for m in judge_models if m]
+        self.idle_stop_sec = idle_stop_sec
+        self.idle_doubt_sec = idle_doubt_sec
+        self.path: Optional[Path] = None
+        self.last_count = 0
+        self.phase_budget: Optional[float] = None
+        if project_file is not None and project_file.is_file():
+            pdata = _read_json_safe(project_file, {})
+            no = _running_phase_no(pdata) if isinstance(pdata, dict) else None
+            for f in (pdata.get("fazlar") or []) if isinstance(pdata, dict) else []:
+                if isinstance(f, dict) and f.get("faz_no") == no:
+                    try:
+                        self.phase_budget = float(f.get("claude_butce_payi_yuzde"))
+                    except (TypeError, ValueError):
+                        self.phase_budget = None
+        self.base_week, _ = self._usage()
+
+    def _usage(self) -> Tuple[Optional[int], Optional[int]]:
+        try:
+            st = action_router.fetch_claude_usage_status(self.claude_exe_cfg, state_dir=self.state_dir, timeout=20)
+            return st.get("weekly_used_pct"), st.get("session_used_pct")
+        except Exception:
+            return None, None
+
+    def _log(self, elapsed: float, msg: str) -> None:
+        try:
+            line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] [Bekci] {int(elapsed // 60)} dk | {msg}\n"
+            with (self.state_dir / "proje-bekci.log").open("a", encoding="utf-8") as fh:
+                fh.write(line)
+        except OSError:
+            pass
+
+    def _records(self) -> List[Dict[str, Any]]:
+        recs: List[Dict[str, Any]] = []
+        if self.path is None:
+            return recs
+        try:
+            with self.path.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        r = json.loads(line)
+                    except Exception:
+                        continue
+                    if r.get("type") in ("user", "assistant"):
+                        recs.append(r)
+        except OSError:
+            pass
+        return recs
+
+    @staticmethod
+    def _blocks(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
+        c = (rec.get("message") or {}).get("content")
+        return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
+
+    def _loop_signals(self, recs: List[Dict[str, Any]]) -> Tuple[int, int]:
+        """(max repeats of one identical tool call in the last 12 calls, trailing consecutive tool errors)."""
+        calls: List[str] = []
+        results: List[bool] = []
+        for r in recs[-80:]:
+            for b in self._blocks(r):
+                if b.get("type") == "tool_use":
+                    calls.append(f"{b.get('name')}|{json.dumps(b.get('input'), sort_keys=True, ensure_ascii=False)[:400]}")
+                elif b.get("type") == "tool_result":
+                    results.append(bool(b.get("is_error")))
+        recent = calls[-12:]
+        max_rep = max((recent.count(c) for c in set(recent)), default=0)
+        trailing_err = 0
+        for e in reversed(results):
+            if not e:
+                break
+            trailing_err += 1
+        return max_rep, trailing_err
+
+    def _digest(self, recs: List[Dict[str, Any]], limit: int = 25) -> str:
+        rows: List[str] = []
+        for r in recs[-limit:]:
+            for b in self._blocks(r):
+                t = b.get("type")
+                if t == "text" and r.get("type") == "assistant":
+                    rows.append("AJAN: " + re.sub(r"\s+", " ", str(b.get("text") or ""))[:300])
+                elif t == "tool_use":
+                    rows.append(f"ARAC: {b.get('name')} {json.dumps(b.get('input'), ensure_ascii=False)[:200]}")
+                elif t == "tool_result":
+                    c = b.get("content")
+                    c = " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict)) if isinstance(c, list) else str(c or "")
+                    rows.append(("HATA: " if b.get("is_error") else "SONUC: ") + re.sub(r"\s+", " ", c)[:200])
+        return "\n".join(rows[-40:])
+
+    def _judge(self, recs: List[Dict[str, Any]], elapsed: float) -> Optional[str]:
+        if not self.judge_models:
+            return None
+        prompt = (
+            "Bir yapay zeka ajaninin uzun suren bir muhendislik proje gorevindeki son adimlari asagida.\n"
+            f"Is {int(elapsed // 60)} dakikadir suruyor. Ajan ilerliyor mu, yoksa takildi / ayni seyi tekrarliyor / "
+            "cozemedigi bir hatada donuyor mu?\n"
+            "YALNIZCA tek satir yaz: `DEVAM` ya da `DURDUR: <en fazla 12 kelimelik neden>`.\n\n"
+            + self._digest(recs)
+        )
+        res = action_router._run_light_model_chain(
+            prompt=prompt,
+            models=self.judge_models,
+            agy_exe_cfg=self.agy_exe_cfg,
+            claude_exe_cfg=self.claude_exe_cfg,
+            timeout=150,
+            allow_tools=False,
+        )
+        ans = str(res.get("response") or "").strip()
+        if not res.get("ok") or not ans:
+            self._log(elapsed, "Hydrogen yanit vermedi -> devam (ust sinir korur)")
+            return None
+        first = ans.splitlines()[0].strip().strip("`")
+        self._log(elapsed, f"Hydrogen: {first[:160]}")
+        if first.upper().startswith("DURDUR"):
+            return "Hydrogen degerlendirmesi: " + (first.split(":", 1)[1].strip() if ":" in first else "ilerleme yok")
+        return None
+
+    def __call__(self, elapsed: float) -> Optional[str]:
+        if self.path is None:
+            self.path = _find_claude_job_transcript(self.started, self.task_prompt)
+        if self.path is None:
+            self._log(elapsed, "transkript bulunamadi -> devam")
+            return None
+        recs = self._records()
+        new = len(recs) - self.last_count
+        self.last_count = len(recs)
+        try:
+            idle = time.time() - self.path.stat().st_mtime
+        except OSError:
+            idle = 0.0
+        max_rep, trailing_err = self._loop_signals(recs)
+
+        week, session = self._usage()
+        spent = (week - self.base_week) if (week is not None and self.base_week is not None) else None
+        state = f"yeni adim {new}, bosta {int(idle)} sn, tekrar {max_rep}, ardisik hata {trailing_err}, harcanan %{spent if spent is not None else '?'}"
+
+        if session is not None and session >= 97:
+            reason = "5 saatlik Claude penceresi doldu"
+        elif spent is not None and self.phase_budget is not None and spent > self.phase_budget + 2:
+            reason = f"faz butcesi asildi (%{spent} > %{self.phase_budget:g})"
+        elif idle >= self.idle_stop_sec:
+            reason = f"{int(idle // 60)} dakikadir ilerleme yok"
+        elif max_rep >= 4 or trailing_err >= 5:
+            reason = "ayni adim tekrarlaniyor (dongu)"
+        else:
+            reason = ""
+        if reason:
+            self._log(elapsed, f"DURDUR: {reason} | {state}")
+            return reason
+
+        doubtful = idle >= self.idle_doubt_sec or max_rep >= 3 or trailing_err >= 3 or new <= 2
+        if doubtful:
+            self._log(elapsed, f"suphe -> Hydrogen'e soruluyor | {state}")
+            return self._judge(recs, elapsed)
+        self._log(elapsed, f"DEVAM (saglikli) | {state}")
+        return None
 
 
 def _running_phase_no(pdata: Dict[str, Any]) -> Optional[int]:
@@ -1648,6 +1840,7 @@ def _save_project_checkpoint(
     is_rate_limit: bool,
     timed_out: bool,
     err_detail: str = "",
+    stop_reason: str = "",
 ) -> bool:
     """Persist Claude session_id & pause state on 5h limit/timeout for autonomous --resume."""
     now_dt = datetime.now().astimezone()
@@ -1692,7 +1885,10 @@ def _save_project_checkpoint(
         kaldigi["faz_no"] = running_no
     elif not kaldigi.get("faz_no") and pdata.get("aktif_faz_no"):
         kaldigi["faz_no"] = pdata.get("aktif_faz_no")
-    why = "5 saatlik Claude limiti doldu" if is_rate_limit else ("Zaman asimi" if timed_out else "Oturum yarida kesildi")
+    why = (
+        "5 saatlik Claude limiti doldu" if is_rate_limit
+        else (f"Bekci durdurdu: {stop_reason}" if stop_reason else ("Zaman asimi" if timed_out else "Oturum yarida kesildi"))
+    )
     kaldigi["acik_notlar"] = f"{why}; limit/kuyruk acilinca ODTU_Proje_Zamanlayici claude --resume ile otomatik devam edecek."
     kaldigi["kayit_zamani"] = now_dt.isoformat()
     pdata["kaldigi_yer"] = kaldigi
@@ -1723,14 +1919,32 @@ def _run_dispatched_agent_worker(
     agy_exe_cfg = str(paths_cfg.get("agy_exe") or "auto").strip() or "auto"
     claude_exe_cfg = str(paths_cfg.get("claude_exe") or "auto").strip() or "auto"
 
-    # Stage 1: timeout budget. Homework/notes: 900 s (solution + MATLAB + LaTeX + PDF).
-    # Project phases (proje_kisitlari.json target): scheduler.project_job_timeout_sec (default 90 min).
+    # Stage 1 time budget. Homework/notes: fixed 900 s (solution + MATLAB + LaTeX + PDF).
+    # Project phases (proje_kisitlari.json target) run under a progress watchdog instead: first
+    # check after 15 min, then every 10 min; the job keeps running while it makes progress, up to
+    # an absolute ceiling (scheduler.project_job_hard_cap_sec, default 3 h).
     sched_cfg = cfg.get("scheduler") if isinstance(cfg.get("scheduler"), dict) else {}
-    if project_file is not None:
+
+    def _cfg_int(key: str, default: int) -> int:
         try:
-            stage1_timeout = int(sched_cfg.get("project_job_timeout_sec") or DEFAULT_PROJECT_JOB_TIMEOUT_SEC)
+            return int(sched_cfg.get(key) or default)
         except (TypeError, ValueError):
-            stage1_timeout = DEFAULT_PROJECT_JOB_TIMEOUT_SEC
+            return default
+
+    watchdog = None
+    if project_file is not None:
+        stage1_timeout = _cfg_int("project_job_hard_cap_sec", DEFAULT_PROJECT_HARD_CAP_SEC)
+        judge = sched_cfg.get("project_watch_judge_models")
+        watchdog = _ProjectJobWatchdog(
+            started=started,
+            task_prompt=task_prompt,
+            state_dir=state_dir,
+            claude_exe_cfg=claude_exe_cfg,
+            agy_exe_cfg=agy_exe_cfg,
+            project_file=project_file,
+            judge_models=judge if isinstance(judge, list) and judge else DEFAULT_WATCH_JUDGE_MODELS,
+            idle_stop_sec=_cfg_int("project_watch_idle_stop_sec", 900),
+        )
     else:
         stage1_timeout = 900
     run_res = action_router._run_light_model_chain(
@@ -1743,7 +1957,11 @@ def _run_dispatched_agent_worker(
         cwd=root_dir,
         allow_tools=True,
         stop_on_timeout=True,
+        watchdog=watchdog,
+        watch_first_sec=_cfg_int("project_watch_first_check_sec", DEFAULT_PROJECT_WATCH_FIRST_SEC),
+        watch_interval_sec=_cfg_int("project_watch_interval_sec", DEFAULT_PROJECT_WATCH_INTERVAL_SEC),
     )
+    watchdog_reason = str(run_res.get("watchdog_reason") or "").strip()
     stage1_elapsed = int(round(time.time() - started))
     ok = bool(run_res.get("ok"))
     used_model = str(run_res.get("model") or (model_chain[0] if model_chain else "unknown"))
@@ -1765,6 +1983,7 @@ def _run_dispatched_agent_worker(
             is_rate_limit=is_rate_limit,
             timed_out=hit_timeout,
             err_detail=err_detail,
+            stop_reason=watchdog_reason,
         )
         if checkpoint_saved and not response_txt:
             response_txt = (
@@ -1772,7 +1991,10 @@ def _run_dispatched_agent_worker(
                 "Oturum ID proje_kisitlari.json (kaldigi_yer) içine kaydedildi; limit yenilendiğinde "
                 "ODTU_Proje_Zamanlayici aynı oturumu claude --resume ile kaldığı yerden otomatik devam ettirecek."
                 if is_rate_limit
-                else "⏳ Oturum süre sınırında duraklatıldı ve proje_kisitlari.json içine kaydedildi; sonraki saatlik kontrolde kaldığı yerden otomatik devam edecek."
+                else (
+                    f"⏸️ İlerleme bekçisi işi durdurdu: {watchdog_reason}. "
+                    if watchdog_reason else "⏳ Oturum süre sınırında duraklatıldı. "
+                ) + "Oturum proje_kisitlari.json içine kaydedildi; sonraki saatlik kontrolde kaldığı yerden otomatik devam edecek."
             )
 
     # Detect newly compiled/updated PDF, TeX, and Markdown files produced during Stage 1
