@@ -66,7 +66,7 @@ AKE drives two isolated CLI engines so their quotas never drain each other:
 2. **Real quota gate (0 tokens):** reads `claude -p "/usage"` (`Current session: N% used`, `Current week (all models): N% used`, reset times). Stops below the 5-hour / weekly safety floors. When called from Git Bash, set `MSYS_NO_PATHCONV=1` so `/usage` is not rewritten into a path.
 3. **Per-project weekly budget:** the before/after weekly-% delta of each run is booked in `proje-kota-takibi.json` and compared with `kisitlar.claude_proje_butce_esigi_yuzde`; the ledger resets when the weekly reset time changes. Deltas include any other Claude usage in the same window, so a +2% rounding tolerance is applied.
 4. **Strict phase order:** a phase starts only when every earlier phase is `tamamlandi`. A phase whose `planlanan_baslangic` is in the future starts early (`start_early`) if the remaining project budget covers its `claude_butce_payi_yuzde` and `erken_baslatma_engeli` is not set. `kaldigi_yer.aktif: true` resumes the interrupted phase with `claude --resume`.
-5. **Dispatch:** phases are sent to `POST /api/actions/dispatch-agent` (falls back to the local `audit_api` if the panel is offline) with Telegram notifications on start, skip and completion.
+5. **Dispatch:** project jobs get `scheduler.project_job_timeout_sec` (default 5400 s; homework jobs keep 900 s). On timeout the Claude session id is recovered from the live `.jsonl` transcript and saved in `kaldigi_yer` with the running phase, so the next run resumes with `claude --resume`. Phases are sent to `POST /api/actions/dispatch-agent` (falls back to the local `audit_api` if the panel is offline) with Telegram notifications on start, skip and completion.
 
 `proje_kisitlari.json` (schema 2.0) essentials:
 
