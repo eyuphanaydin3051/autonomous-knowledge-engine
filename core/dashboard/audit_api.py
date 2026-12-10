@@ -1896,6 +1896,47 @@ def _save_project_checkpoint(
     return True
 
 
+_PROJECT_LEDGER_LOCK = threading.Lock()
+
+
+def _book_project_usage(state_dir: Path, course: str, base_week: Optional[int], claude_exe_cfg: str) -> Optional[int]:
+    """Add a finished project job's weekly Claude % to `proje-kota-takibi.json`.
+
+    Runs for every project job (scheduler or Telegram), so the per-project cap sees real spend.
+    Clears the scheduler's matching `pending_run` so it is not counted twice.
+    """
+    if not course or base_week is None:
+        return None
+    try:
+        st = action_router.fetch_claude_usage_status(claude_exe_cfg, state_dir=state_dir, timeout=40)
+    except Exception:
+        return None
+    now_week = st.get("weekly_used_pct")
+    if now_week is None:
+        return None
+    # A weekly reset during the job makes now < base; then everything used since reset is ours.
+    delta = int(now_week) - int(base_week) if int(now_week) >= int(base_week) else int(now_week)
+    path = state_dir / "proje-kota-takibi.json"
+    with _PROJECT_LEDGER_LOCK:
+        tracker = _read_json_safe(path, {})
+        if not isinstance(tracker, dict):
+            tracker = {}
+        projects = tracker.get("projects") if isinstance(tracker.get("projects"), dict) else {}
+        entry = projects.get(course) if isinstance(projects.get(course), dict) else {"weekly_used_pct": 0, "runs": 0}
+        entry["weekly_used_pct"] = int(entry.get("weekly_used_pct") or 0) + max(0, delta)
+        entry["runs"] = int(entry.get("runs") or 0) + 1
+        entry["last_delta_pct"] = max(0, delta)
+        entry["last_settled_at"] = datetime.now().isoformat()
+        projects[course] = entry
+        tracker["projects"] = projects
+        pend = tracker.get("pending_run")
+        if isinstance(pend, dict) and str(pend.get("course") or "").strip().lower() == course.lower():
+            tracker["pending_run"] = None
+        tracker["updated_at"] = datetime.now().isoformat()
+        _write_json_atomic(path, tracker)
+    return max(0, delta)
+
+
 def _run_dispatched_agent_worker(
     *,
     job_id: str,
@@ -1972,6 +2013,13 @@ def _run_dispatched_agent_worker(
     err_detail = str(run_res.get("stderr") or "").strip()
     if not conv_id and used_model.lower().startswith("claude:") and not ok:
         conv_id = _recover_claude_session_id(started, task_prompt)
+
+    if watchdog is not None:
+        try:
+            booked = _book_project_usage(state_dir, course, watchdog.base_week, claude_exe_cfg)
+            watchdog._log(time.time() - started, f"Proje harcamasi deftere yazildi: %{booked}")
+        except Exception as exc:  # ledger must never break the job result
+            watchdog._log(time.time() - started, f"Proje harcamasi yazilamadi: {exc}")
 
     checkpoint_saved = False
     if used_model.lower().startswith("claude:") or project_file is not None:

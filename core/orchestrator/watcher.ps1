@@ -26,7 +26,13 @@ $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "security-isolation.ps1")
 . (Join-Path $PSScriptRoot "notifications-telemetry.ps1")
 $WifiReconnectPs1 = Join-Path $PSScriptRoot "wifi-reconnect.ps1"
-if (Test-Path -LiteralPath $WifiReconnectPs1) { . $WifiReconnectPs1 }
+if (Test-Path -LiteralPath $WifiReconnectPs1) {
+    # wifi-reconnect.ps1 has its own param() block; dot-sourcing it rebinds $ConfigPath to ""
+    # in this scope, which silently switched every run to the bundled example workspace.
+    $__AkeCfgPathArg = $ConfigPath
+    . $WifiReconnectPs1
+    $ConfigPath = $__AkeCfgPathArg
+}
 
 $Cfg = Get-AkeConfig -ConfigPath $ConfigPath
 $Ws  = $Cfg.Workspace
@@ -287,6 +293,17 @@ function Clear-StaleWatcherLock(
 
 function Acquire-Lock {
     $lockCheck = Clear-StaleWatcherLock -TargetLockFile $LockFile -TtlMinutes $LockTtlMin
+    if ($lockCheck.hadLock -and (-not $lockCheck.cleared) -and ($Mode -in @("NightPipeline", "DailyAudit"))) {
+        # The night run is scheduled at the same minute as the short NewFileWatch scan; skipping
+        # on that lock meant the nightly audit never ran. Wait (max 10 min) for a short holder.
+        $waitUntil = (Get-Date).AddMinutes(10)
+        Write-Log "[KILIT_BEKLENIYOR] Kilit PID $($lockCheck.pid) tarafindan tutuluyor; en fazla 10 dk bekleniyor."
+        while ((Get-Date) -lt $waitUntil) {
+            Start-Sleep -Seconds 15
+            $lockCheck = Clear-StaleWatcherLock -TargetLockFile $LockFile -TtlMinutes $LockTtlMin
+            if (-not ($lockCheck.hadLock -and (-not $lockCheck.cleared))) { break }
+        }
+    }
     if ($lockCheck.hadLock -and (-not $lockCheck.cleared)) {
         Write-Log "Baska bir agy islemi devam ediyor (lock aktif, PID: $($lockCheck.pid)), atlaniyor."
         return $false

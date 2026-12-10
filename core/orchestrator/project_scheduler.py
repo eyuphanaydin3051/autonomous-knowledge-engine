@@ -115,7 +115,7 @@ def _get_live_claude_usage(state_dir: Path, claude_exe_cfg: str = "auto") -> Dic
         return action_router.fetch_claude_usage_status(
             claude_exe_cfg=claude_exe_cfg,
             state_dir=state_dir,
-            timeout=12,
+            timeout=40,
         )
     finally:
         if prev_msys is None:
@@ -434,6 +434,12 @@ def run_project_loop(
     week_rem = usage.get("weekly_remaining_pct")
     week_used = usage.get("weekly_used_pct")
     week_reset = str(usage.get("weekly_reset") or "").strip()
+
+    if sess_rem is None or week_rem is None or week_used is None:
+        # Fail closed: without real quota numbers neither the 5h/weekly floors nor the
+        # per-project ledger can be checked, so starting a job here is blind.
+        _log_line(state_dir, "[KOTA_OKUNAMADI] Claude /usage degerleri okunamadi; yeni proje baslatilmadi.")
+        return {"ok": True, "action": "skipped_usage_unknown", "usage": usage}
 
     tracker_path = state_dir / "proje-kota-takibi.json"
     tracker = _load_or_roll_budget_tracker(tracker_path, week_reset, week_used)

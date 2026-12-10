@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Unified sleep/hibernate and scheduled wake power-management script for Autonomous Knowledge Engine.
 #>
@@ -13,7 +13,13 @@ param(
 $ErrorActionPreference = "SilentlyContinue"
 . (Join-Path $PSScriptRoot "config-loader.ps1")
 $WifiReconnectPs1 = Join-Path $PSScriptRoot "wifi-reconnect.ps1"
-if (Test-Path -LiteralPath $WifiReconnectPs1) { . $WifiReconnectPs1 }
+if (Test-Path -LiteralPath $WifiReconnectPs1) {
+    # wifi-reconnect.ps1 has its own param() block; dot-sourcing it rebinds $ConfigPath to ""
+    # in this scope, which silently switched every run to the bundled example workspace.
+    $__AkeCfgPathArg = $ConfigPath
+    . $WifiReconnectPs1
+    $ConfigPath = $__AkeCfgPathArg
+}
 
 $Cfg        = Get-AkeConfig -ConfigPath $ConfigPath
 $RootDir    = $Cfg.WorkspaceRoot
