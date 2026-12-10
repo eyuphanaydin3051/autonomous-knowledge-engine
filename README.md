@@ -66,7 +66,7 @@ AKE drives two isolated CLI engines so their quotas never drain each other:
 1. **Single-job lock:** skips if a headless `claude.exe -p` project job is already running.
 2. **Real quota gate (0 tokens):** reads `claude -p "/usage"` (`Current session: N% used`, `Current week (all models): N% used`, reset times). Stops below the 5-hour / weekly safety floors. When called from Git Bash, set `MSYS_NO_PATHCONV=1` so `/usage` is not rewritten into a path.
 3. **Per-project weekly budget:** the before/after weekly-% delta of each run is booked in `proje-kota-takibi.json` and compared with `kisitlar.claude_proje_butce_esigi_yuzde`; the ledger resets when the weekly reset time changes. Deltas include any other Claude usage in the same window, so a +2% rounding tolerance is applied.
-4. **Strict phase order:** a phase starts only when every earlier phase is `tamamlandi`. A phase whose `planlanan_baslangic` is in the future starts early (`start_early`) if the remaining project budget covers its `claude_butce_payi_yuzde` and `erken_baslatma_engeli` is not set. `kaldigi_yer.aktif: true` resumes the interrupted phase with `claude --resume`.
+4. **Strict phase order:** a phase starts only when every earlier phase is `tamamlandi`. Planned dates are deadlines, not locks: a phase whose `planlanan_baslangic` is in the future still starts right away (`start_early`); the only limits are the project's weekly share (`claude_proje_butce_esigi_yuzde`) and the global 5h/weekly floors. `erken_baslatma_engeli` is ignored, and the progress watchdog stops a run only when the project's remaining weekly share is spent (not the per-phase `claude_butce_payi_yuzde` estimate). `kaldigi_yer.aktif: true` resumes the interrupted phase with `claude --resume`.
 5. **Dispatch:** project jobs run under a progress watchdog (`_ProjectJobWatchdog`): first check after 15 min, then every 10 min (`scheduler.project_watch_first_check_sec` / `project_watch_interval_sec`), stopping on idle transcript, repeated tool calls, tool-error streaks, phase-budget overrun or a full 5-hour window; inconclusive cases are judged by a cheap agy model (`project_watch_judge_models`, default Hydrogen); absolute ceiling `project_job_hard_cap_sec` (default 3 h), decisions in `proje-bekci.log`. Homework jobs keep a fixed 900 s. On timeout the Claude session id is recovered from the live `.jsonl` transcript and saved in `kaldigi_yer` with the running phase, so the next run resumes with `claude --resume`. Phases are sent to `POST /api/actions/dispatch-agent` (falls back to the local `audit_api` if the panel is offline) with Telegram notifications on start, skip and completion.
 
 `proje_kisitlari.json` (schema 2.0) essentials:
@@ -78,7 +78,7 @@ AKE drives two isolated CLI engines so their quotas never drain each other:
   "kaldigi_yer": { "aktif": false, "faz_no": 2, "claude_session_id": null, "siradaki_alt_gorev": "..." },
   "fazlar": [
     { "faz_no": 1, "durum": "tamamlandi", "planlanan_baslangic": "2026-01-01", "claude_butce_payi_yuzde": 4, "atanan_model": "claude:opus:medium" },
-    { "faz_no": 2, "durum": "bekliyor", "planlanan_baslangic": "2026-01-08", "claude_butce_payi_yuzde": 6, "erken_baslatma_engeli": false }
+    { "faz_no": 2, "durum": "bekliyor", "planlanan_baslangic": "2026-01-08", "claude_butce_payi_yuzde": 6 }
   ]
 }
 ```

@@ -148,6 +148,12 @@ if ($Action -eq "Sleep") {
         exit 0
     }
 
+    # Scheduled wake (WakeToRun task) only works when "Allow wake timers" (RTCWAKE) is enabled;
+    # it was found disabled on 2026-12-11, so re-assert it before every hibernate.
+    & powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 1 2>$null
+    & powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 1 2>$null
+    & powercfg /setactive SCHEME_CURRENT 2>$null
+
     Write-PowerLog "SistemUyut   " "Tum islemler tamamlandi. Bilgisayar hazirda bekletme (Hibernate) moduna aliniyor."
     & shutdown.exe /h
     exit 0

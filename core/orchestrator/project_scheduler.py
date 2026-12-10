@@ -194,9 +194,9 @@ def _select_candidate_phase(
     """Return (candidate_info, skip_reason).
 
     Enforces strict prerequisite ordering (all prior phases must be `tamamlandi`).
-    If a phase's `planlanan_baslangic` is in the future, it can still start early
-    (`start_early`) when `erken_baslatma_engeli` is not True AND the project's
-    remaining weekly budget covers the phase's `claude_butce_payi_yuzde`.
+    Planned start dates never block: a future `planlanan_baslangic` only labels the
+    run `start_early`. The only limits are the project's weekly share (caller) and
+    the global 5h/weekly floors.
     """
     kisitlar = proj_data.get("kisitlar") if isinstance(proj_data.get("kisitlar"), dict) else {}
     if not bool(kisitlar.get("otomatik_tetikleme_uygun", False)):
@@ -249,16 +249,11 @@ def _select_candidate_phase(
         if durum not in ("bekliyor", "aktif"):
             return None, f"faz_{f.get('faz_no')}_durum_{durum}"
 
-        phase_est = int(f.get("claude_butce_payi_yuzde") or 0)
+        # Planned dates are deadlines, not start locks: a phase starts as soon as the previous
+        # one is done, as long as the project's weekly share is not used up (checked by caller).
+        # `erken_baslatma_engeli` and the per-phase estimate are intentionally ignored.
         start_d = _parse_iso_date(f.get("planlanan_baslangic"))
-        mode = "start"
-        if start_d is not None and today < start_d:
-            if bool(f.get("erken_baslatma_engeli", False)):
-                return None, f"tarih_kilitli:{start_d.isoformat()}"
-            if (proj_used_week + phase_est) <= (cap_pct + ROUNDING_TOLERANCE_PCT):
-                mode = "start_early"
-            else:
-                return None, f"erken_butce_yetersiz:{proj_used_week}+{phase_est}>{cap_pct}"
+        mode = "start_early" if (start_d is not None and today < start_d) else "start"
 
         return {
             "mode": mode,

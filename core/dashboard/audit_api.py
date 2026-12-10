@@ -1665,16 +1665,26 @@ class _ProjectJobWatchdog:
         self.idle_doubt_sec = idle_doubt_sec
         self.path: Optional[Path] = None
         self.last_count = 0
+        # Stop limit = the project's REMAINING weekly share (cap - already spent this week),
+        # not the per-phase estimate: phases keep running until the project's share is used up.
         self.phase_budget: Optional[float] = None
         if project_file is not None and project_file.is_file():
             pdata = _read_json_safe(project_file, {})
-            no = _running_phase_no(pdata) if isinstance(pdata, dict) else None
-            for f in (pdata.get("fazlar") or []) if isinstance(pdata, dict) else []:
-                if isinstance(f, dict) and f.get("faz_no") == no:
-                    try:
-                        self.phase_budget = float(f.get("claude_butce_payi_yuzde"))
-                    except (TypeError, ValueError):
-                        self.phase_budget = None
+            if isinstance(pdata, dict):
+                kis = pdata.get("kisitlar") if isinstance(pdata.get("kisitlar"), dict) else {}
+                try:
+                    cap = float(kis.get("claude_proje_butce_esigi_yuzde") or 50)
+                except (TypeError, ValueError):
+                    cap = 50.0
+                course = str(pdata.get("ders") or project_file.parent.parent.name).strip()
+                tracker = _read_json_safe(state_dir / "proje-kota-takibi.json", {})
+                projs = tracker.get("projects") if isinstance(tracker, dict) else None
+                entry = projs.get(course) if isinstance(projs, dict) else None
+                try:
+                    used = float((entry or {}).get("weekly_used_pct") or 0)
+                except (TypeError, ValueError):
+                    used = 0.0
+                self.phase_budget = max(0.0, cap - used)
         self.base_week, _ = self._usage()
 
     def _usage(self) -> Tuple[Optional[int], Optional[int]]:
@@ -1798,7 +1808,7 @@ class _ProjectJobWatchdog:
         if session is not None and session >= 97:
             reason = "5 saatlik Claude penceresi doldu"
         elif spent is not None and self.phase_budget is not None and spent > self.phase_budget + 2:
-            reason = f"faz butcesi asildi (%{spent} > %{self.phase_budget:g})"
+            reason = f"proje haftalik payi doldu (%{spent} > kalan %{self.phase_budget:g})"
         elif idle >= self.idle_stop_sec:
             reason = f"{int(idle // 60)} dakikadir ilerleme yok"
         elif max_rep >= 4 or trailing_err >= 5:
