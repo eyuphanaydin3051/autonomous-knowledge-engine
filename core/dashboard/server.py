@@ -27,10 +27,13 @@ import phase3_api
 import phase4_api
 import phase5_api
 import phase6_api
+import audit_api
 
 CORE_ROOT = APP_DIR.parent.parent
 ORCHESTRATOR_DIR = CORE_ROOT / "core" / "orchestrator"
 HTML_PATH = APP_DIR / "index.html"
+CSS_PATH = APP_DIR / "styles.css"
+JS_PATH = APP_DIR / "app.js"
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -392,6 +395,60 @@ def _get_lock_status() -> Dict[str, Any]:
     }
 
 
+_LIVE_USAGE_LOCK = threading.Lock()
+_LIVE_USAGE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "refreshing": False}
+_LIVE_USAGE_TTL_SEC = 60.0
+
+
+def _refresh_live_usage_sync() -> Dict[str, Any]:
+    tg_dir = str(CORE_ROOT / "core" / "integrations" / "telegram")
+    if tg_dir not in sys.path:
+        sys.path.insert(0, tg_dir)
+    import action_router as _ar  # type: ignore
+
+    agy_res = _ar.fetch_agy_usage(agy_exe_cfg="auto", timeout=12)
+    claude_res = _ar.fetch_claude_usage_status(
+        claude_exe_cfg="auto",
+        state_dir=SCRIPTS_DIR,
+        timeout=8,
+    )
+    snap = {
+        "ok": True,
+        "updatedAt": datetime.now().strftime("%H:%M:%S"),
+        "agy": agy_res,
+        "claude": claude_res,
+    }
+    with _LIVE_USAGE_LOCK:
+        _LIVE_USAGE_CACHE["ts"] = time.time()
+        _LIVE_USAGE_CACHE["data"] = snap
+        _LIVE_USAGE_CACHE["refreshing"] = False
+    return snap
+
+
+def _get_live_usage_snapshot(force: bool = False) -> Dict[str, Any]:
+    now_t = time.time()
+    with _LIVE_USAGE_LOCK:
+        cached = _LIVE_USAGE_CACHE.get("data")
+        age = now_t - float(_LIVE_USAGE_CACHE.get("ts") or 0.0)
+        is_ref = bool(_LIVE_USAGE_CACHE.get("refreshing"))
+        if (not force) and cached is not None and age < _LIVE_USAGE_TTL_SEC:
+            return cached
+        if (not force) and cached is not None and (not is_ref):
+            _LIVE_USAGE_CACHE["refreshing"] = True
+            threading.Thread(target=_refresh_live_usage_sync, daemon=True).start()
+            return cached
+        if (not force) and cached is None and (not is_ref):
+            _LIVE_USAGE_CACHE["refreshing"] = True
+            threading.Thread(target=_refresh_live_usage_sync, daemon=True).start()
+            return {"ok": False, "loading": True, "updatedAt": "", "agy": None, "claude": None}
+    try:
+        return _refresh_live_usage_sync()
+    except Exception as exc:
+        with _LIVE_USAGE_LOCK:
+            _LIVE_USAGE_CACHE["refreshing"] = False
+        return {"ok": False, "error": str(exc), "updatedAt": "", "agy": None, "claude": None}
+
+
 def _get_quota_status() -> Dict[str, Any]:
     data = _read_json_safe(QUOTA_PATH, None)
     if not isinstance(data, dict):
@@ -706,12 +763,133 @@ def _get_live_run_status() -> Dict[str, Any]:
     return out
 
 
+def _infer_task_kind_and_model(
+    *,
+    file_name: str = "",
+    allowed_target: str = "",
+    category: str = "",
+    tier: str = "",
+    skill: str = "",
+    prompt_context: str = "",
+    explicit_model: str = "",
+    models_cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str]:
+    mcfg = models_cfg if isinstance(models_cfg, dict) else {}
+    proj_m = str(mcfg.get("project_primary") or "claude:opus:medium").strip()
+    hw_m = str(mcfg.get("homework_primary") or "gemini-4-neon-medium").strip()
+    std_m = str(mcfg.get("standard_primary") or "gemini-4-hydrogen-high").strip()
+    light_m = str(mcfg.get("light_primary") or "gemini-4-hydrogen-medium").strip()
+    audit_m = str(mcfg.get("audit_primary") or "gemini-4-neon-medium").strip()
+
+    blob = " ".join([file_name, allowed_target, category, tier, skill, prompt_context[:300]]).lower()
+    fn_low = str(file_name or "").lower()
+    if any(k in blob for k in ("proje", "project", "phase1", "phase2", "phase3", "p1.1", "p1.2", "p2.1", "p2.2", "p3.1", "p3.2", "rapor-latex", "-proje")):
+        kind = "Proje"
+        inferred_model = proj_m
+    elif any(k in blob for k in ("odev", "ödev", "homework", "hw", "study set", "soru", "quiz", "exam", "midterm", "final", "problem")):
+        kind = "Ödev / Soru"
+        inferred_model = hw_m
+    elif any(k in blob for k in ("sunum", "presentation", ".pptx", ".ppt")):
+        kind = "Sunum"
+        inferred_model = std_m
+    elif any(k in blob for k in ("denetim", "audit", "terminoloj")):
+        kind = "Denetim"
+        inferred_model = audit_m
+    elif any(k in blob for k in ("triyaj", "triage")) or fn_low.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        kind = "Triyaj"
+        inferred_model = light_m
+    else:
+        kind = "Ders Notu"
+        inferred_model = std_m
+
+    final_model = str(explicit_model or "").strip() or inferred_model
+    return kind, final_model
+
+
+def _get_project_phases_overview() -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    tracker = _read_json_safe(SCRIPTS_DIR / "proje-kota-takibi.json", {})
+    proj_usage = tracker.get("projects") if isinstance(tracker, dict) and isinstance(tracker.get("projects"), dict) else {}
+    for pf in sorted(ROOT_DIR.glob("*/04_Proje/proje_kisitlari.json")):
+        pdata = _read_json_safe(pf, None)
+        if not isinstance(pdata, dict):
+            continue
+        course = str(pdata.get("ders") or pf.parent.parent.name).strip()
+        kisitlar = pdata.get("kisitlar") if isinstance(pdata.get("kisitlar"), dict) else {}
+        kaldigi = pdata.get("kaldigi_yer") if isinstance(pdata.get("kaldigi_yer"), dict) else {}
+        cap_pct = int(kisitlar.get("claude_proje_butce_esigi_yuzde") or 50)
+        auto_en = bool(kisitlar.get("otomatik_tetikleme_uygun", False))
+        used_pct = int((proj_usage.get(course) or {}).get("weekly_used_pct") or 0) if isinstance(proj_usage.get(course), dict) else 0
+        fazlar = pdata.get("fazlar") if isinstance(pdata.get("fazlar"), list) else []
+        next_marked = False
+        for f in sorted([x for x in fazlar if isinstance(x, dict)], key=lambda x: int(x.get("faz_no") or 0)):
+            durum = str(f.get("durum") or "bekliyor").strip().lower()
+            is_next = False
+            if (not next_marked) and durum != "tamamlandi":
+                is_next = True
+                next_marked = True
+            raw_mod = str(f.get("atanan_model") or "")
+            m_cl = re.search(r"\b(claude:[a-z0-9._-]+(?::[a-z]+)?)\b", raw_mod, re.IGNORECASE)
+            m_ag = re.search(r"\b((?:agy:)?gemini-[a-z0-9._-]+)\b", raw_mod, re.IGNORECASE)
+            short_mod = m_cl.group(1).lower() if m_cl else (m_ag.group(1).lower() if m_ag else "claude:opus:medium")
+            out.append({
+                "course": course,
+                "fazNo": int(f.get("faz_no") or 0),
+                "title": str(f.get("baslik") or ""),
+                "status": durum,
+                "startDate": str(f.get("planlanan_baslangic") or ""),
+                "targetEnd": str(f.get("hedef_bitis") or f.get("tamamlanma_tarihi") or ""),
+                "model": short_mod,
+                "budgetPct": int(f.get("claude_butce_payi_yuzde") or 0),
+                "capPct": cap_pct,
+                "usedPct": used_pct,
+                "dateLocked": bool(f.get("erken_baslatma_engeli", False)),
+                "autoEnabled": auto_en,
+                "isNext": is_next,
+                "hasResume": bool(kaldigi.get("aktif")) and int(kaldigi.get("faz_no") or 0) == int(f.get("faz_no") or 0),
+            })
+    return out
+
+
 def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
     tasks_info = _get_tasks_cached(force=force_tasks)
     with _QUEUE_LOCK:
         queue_items = _get_queue_items()
         file_statuses = _get_file_statuses()
         queue_overrides = _load_queue_overrides()
+    cfg_p = _resolve_runtime_cfg_path()
+    try:
+        models_cfg = phase5_api.get_model_settings(cfg_p).get("models") or {}
+    except Exception:
+        models_cfg = {}
+
+    for qi in queue_items:
+        if not isinstance(qi, dict):
+            continue
+        kind, mod = _infer_task_kind_and_model(
+            file_name=str(qi.get("FileName") or ""),
+            allowed_target=str(qi.get("AllowedTarget") or ""),
+            category=str(qi.get("Category") or qi.get("JobType") or ""),
+            tier=str(qi.get("Tier") or ""),
+            skill=str(qi.get("Skill") or ""),
+            prompt_context=str(qi.get("PromptContext") or ""),
+            explicit_model=str(qi.get("Model") or ""),
+            models_cfg=models_cfg,
+        )
+        qi["TaskKind"] = kind
+        qi["AssignedModel"] = mod
+
+    pending_files = _get_pending_files()
+    for pf in pending_files:
+        if not isinstance(pf, dict):
+            continue
+        kind, mod = _infer_task_kind_and_model(
+            file_name=str(pf.get("name") or ""),
+            allowed_target=str(pf.get("relPath") or pf.get("path") or ""),
+            models_cfg=models_cfg,
+        )
+        pf["taskKind"] = kind
+        pf["assignedModel"] = mod
     sessions_raw = _read_json_safe(SESSIONS_PATH, [])
     if not isinstance(sessions_raw, list):
         sessions_raw = [sessions_raw] if isinstance(sessions_raw, dict) else []
@@ -725,9 +903,15 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         if not isinstance(s, dict):
             continue
         cid = str(s.get("ConversationId", "")).strip()
-        has_db = bool(cid and (CLI_CONV_DIR / f"{cid}.db").exists())
+        engine = _session_engine(s)
+        if engine == "claude":
+            has_db = bool(cid and _find_claude_transcript(cid) is not None)
+        else:
+            has_db = bool(cid and (CLI_CONV_DIR / f"{cid}.db").exists())
         item = dict(s)
         item["hasTranscript"] = has_db
+        item["engine"] = engine
+        item["sourceKind"] = _session_source_kind(s)
         if s.get("ExitCode") == 0 and cid:
             if cid not in _SESSION_FILES_CACHE:
                 _SESSION_FILES_CACHE[cid] = len(get_session_files(cid).get("files", []))
@@ -780,12 +964,14 @@ def build_status_payload(force_tasks: bool = False) -> Dict[str, Any]:
         "liveRun": _get_live_run_status(),
         "agyProcesses": _get_agy_processes(),
         "quota": _get_quota_status(),
+        "liveUsage": _get_live_usage_snapshot(force=False),
         "tasks": tasks_info["items"],
         "tasksError": tasks_info["error"],
         "queue": queue_items,
         "fileStatuses": file_statuses,
         "queueOverrides": queue_overrides,
-        "pendingFiles": _get_pending_files(),
+        "pendingFiles": pending_files,
+        "projectPhases": _get_project_phases_overview(),
         "stagingPendingCount": len(ready_staging),
         "stagingRequireApproval": bool(staging_info.get("requireApproval", False)),
         "quarantineCount": len(active_quarantine),
@@ -873,6 +1059,93 @@ def _is_noise_pb_string(s: str) -> bool:
     return False
 
 
+CLAUDE_PROJECTS_DIR = Path.home() / ".claude" / "projects"
+_CLAUDE_TRANSCRIPT_CACHE: Dict[str, Optional[Path]] = {}
+_CLAUDE_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def _find_claude_transcript(session_id: str) -> Optional[Path]:
+    """Locate a Claude Code session transcript (`~/.claude/projects/*/<id>.jsonl`)."""
+    sid = str(session_id or "").strip()
+    if not sid or not re.fullmatch(r"[0-9a-fA-F\-]{8,64}", sid):
+        return None
+    cached = _CLAUDE_TRANSCRIPT_CACHE.get(sid)
+    if cached is not None and cached.exists():
+        return cached
+    hit: Optional[Path] = None
+    if CLAUDE_PROJECTS_DIR.is_dir():
+        for cand in CLAUDE_PROJECTS_DIR.glob(f"*/{sid}.jsonl"):
+            hit = cand
+            break
+    if hit is not None:
+        _CLAUDE_TRANSCRIPT_CACHE[sid] = hit
+    return hit
+
+
+def _read_claude_transcript(path: Path) -> Tuple[List[Dict[str, str]], List[str]]:
+    """Return (messages, written_file_paths) from a Claude Code `.jsonl` transcript."""
+    messages: List[Dict[str, str]] = []
+    written: List[str] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                rtype = rec.get("type")
+                if rtype not in ("user", "assistant") or rec.get("isMeta"):
+                    continue
+                msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+                content = msg.get("content")
+                texts: List[str] = []
+                if isinstance(content, str):
+                    texts.append(content)
+                elif isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        btype = block.get("type")
+                        if btype == "text" and isinstance(block.get("text"), str):
+                            texts.append(block["text"])
+                        elif btype == "tool_use" and block.get("name") in _CLAUDE_WRITE_TOOLS:
+                            inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                            fp = inp.get("file_path") or inp.get("notebook_path")
+                            if isinstance(fp, str) and fp.strip():
+                                written.append(fp.strip())
+                text = "\n\n".join(t.strip() for t in texts if t and t.strip())
+                if not text:
+                    continue
+                role = "user" if rtype == "user" else "assistant"
+                if messages and messages[-1]["role"] == role:
+                    messages[-1]["text"] += "\n\n" + text
+                else:
+                    messages.append({"role": role, "text": text})
+    except OSError:
+        pass
+    return messages, written
+
+
+def _session_source_kind(s: Dict[str, Any]) -> str:
+    """Classify a session record: `project` (phase run), `telegram` or `autonomous`."""
+    target = str(s.get("Target") or "")
+    if re.search(r"(?i)(projesi?\s*[—\-(].*faz\s*\d|\bfaz\s*\d+\b.*proje|proje_kisitlari)", target):
+        return "project"
+    if str(s.get("Source") or "").startswith("telegram") or target.startswith("Telegram"):
+        return "telegram"
+    return "autonomous"
+
+
+def _session_engine(s: Dict[str, Any]) -> str:
+    prov = str(s.get("Provider") or "").strip().lower()
+    if prov in ("claude", "agy"):
+        return prov
+    return "claude" if str(s.get("Model") or "").lower().startswith("claude") else "agy"
+
+
 def get_conversation_detail(conv_id: str) -> Dict[str, Any]:
     if not re.fullmatch(r"[0-9a-fA-F\-]{8,64}", conv_id):
         return {"ok": False, "message": "Geçersiz konuşma ID'si."}
@@ -916,6 +1189,13 @@ def get_conversation_detail(conv_id: str) -> Dict[str, Any]:
         except Exception as exc:
             return {"ok": False, "message": f"Veritabanı okunamadı: {exc}"}
 
+    used_claude = False
+    if not messages:
+        claude_path = _find_claude_transcript(conv_id)
+        if claude_path is not None:
+            messages, _written = _read_claude_transcript(claude_path)
+            used_claude = bool(messages)
+
     if not messages:
         return {
             "ok": False,
@@ -925,7 +1205,12 @@ def get_conversation_detail(conv_id: str) -> Dict[str, Any]:
     target = meta.get("Target", "Bilinmeyen Hedef")
     ts = meta.get("Timestamp", "")
     model = meta.get("Model", "")
-    resume_cmd = meta.get("ResumeCmd", f"agy --conversation {conv_id}")
+    default_resume = (
+        f"claude --resume {conv_id}"
+        if (used_claude or (meta and _session_engine(meta) == "claude"))
+        else f"agy --conversation {conv_id}"
+    )
+    resume_cmd = meta.get("ResumeCmd") or default_resume
 
     md_parts = [
         f"# {TITLE} — Konuşma Geçmişi",
@@ -1543,7 +1828,32 @@ def reorder_queue(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
 
 
 def handle_action(action: str) -> Dict[str, Any]:
-    if action in ("run_newfile", "run_organize", "run_audit", "run_night_pipeline"):
+    if action == "run_project_loop":
+        orch_dir = str(CORE_ROOT / "core" / "orchestrator")
+        if orch_dir not in sys.path:
+            sys.path.insert(0, orch_dir)
+        try:
+            import project_scheduler as _ps  # type: ignore
+            res = _ps.run_project_loop(
+                workspace_root=ROOT_DIR,
+                config_path=_resolve_runtime_cfg_path(),
+                dry_run=False,
+            )
+            act = str(res.get("action") or "")
+            if act == "dispatched":
+                return {
+                    "ok": True,
+                    "message": f"🚀 Proje başlatıldı: {res.get('course')} Faz {res.get('faz_no')} ({res.get('model')})",
+                }
+            if act == "skipped_busy":
+                return {"ok": True, "message": f"⏳ Zaten çalışan Claude proje süreci var (PID={res.get('active_pids')})."}
+            if act in ("skipped_5h_floor", "skipped_weekly_floor", "skipped_rate_limit"):
+                return {"ok": True, "message": f"⏸️ Claude kotası/bekleme nedeniyle atlandı ({act})."}
+            return {"ok": True, "message": f"Proje kontrolü tamamlandı: başlatılacak uygun faz yok ({act})."}
+        except Exception as exc:
+            return {"ok": False, "message": f"Proje zamanlayıcı hatası: {exc}"}
+
+    if action in ("run_newfile", "run_organize", "run_audit", "run_night_pipeline", "run_terminology"):
         lock = _get_lock_status()
         if lock["active"] and lock.get("alive"):
             return {"ok": False, "message": f"İzleyici zaten çalışıyor (PID: {lock.get('pid')})."}
@@ -1554,6 +1864,7 @@ def handle_action(action: str) -> Dict[str, Any]:
             "run_organize": "Organize",
             "run_audit": "DailyAudit",
             "run_night_pipeline": "NightPipeline",
+            "run_terminology": "TerminologyAudit",
         }
         mode = mode_map[action]
         now_dt = datetime.now().astimezone()
@@ -1569,7 +1880,7 @@ def handle_action(action: str) -> Dict[str, Any]:
             "finishedAt": None,
             "durationSec": 0,
             "step": 0,
-            "totalSteps": 5 if mode == "DailyAudit" else (6 if mode == "NightPipeline" else (3 if mode == "Organize" else 4)),
+            "totalSteps": 5 if mode == "DailyAudit" else (6 if mode == "NightPipeline" else (3 if mode in ("Organize", "TerminologyAudit") else 4)),
             "percent": 5,
             "stageTitle": "Süreç Başlatılıyor",
             "stageDetail": f"{mode} için PowerShell orkestratörü ayağa kaldırılıyor...",
@@ -1729,12 +2040,37 @@ def get_session_files(conv_id: str) -> Dict[str, Any]:
     target = str(meta.get("Target", "")).strip()
     found: Dict[str, Path] = {}
 
+    staging_jobs_seen: set = set()
+
     def _add_file(p: Path) -> None:
         try:
             rp = p.resolve()
-            if not rp.exists() or not rp.is_file() or not _is_inside_root(rp):
+            if not _is_inside_root(rp):
                 return
             rel = str(rp.relative_to(ROOT_DIR))
+            # If the agent wrote to .agent/staging/<job_id>/..., resolve committed outputs via manifest.json
+            m_stg = re.match(r"^\.agent[/\\]staging[/\\]([^/\\]+)[/\\]", rel, re.I)
+            if m_stg:
+                job_id = m_stg.group(1)
+                if job_id not in staging_jobs_seen:
+                    staging_jobs_seen.add(job_id)
+                    manifest_p = ROOT_DIR / ".agent" / "staging" / job_id / "manifest.json"
+                    manifest = _read_json_safe(manifest_p, None)
+                    if isinstance(manifest, dict):
+                        for out in (manifest.get("outputs") or []):
+                            if isinstance(out, dict) and out.get("final_path"):
+                                fp = Path(str(out["final_path"]))
+                                _add_file(fp)
+                                # Watcher moves .tex into TeX/ and compiles PDF/
+                                if fp.suffix.lower() == ".tex":
+                                    _add_file(fp.parent / "TeX" / fp.name)
+                                    pdf_root = fp.parent / "PDF"
+                                    if pdf_root.is_dir():
+                                        for pdf_hit in pdf_root.rglob(f"{fp.stem}.pdf"):
+                                            _add_file(pdf_hit)
+                return
+            if not rp.exists() or not rp.is_file():
+                return
             if rel.startswith(".agent") or "00_Ham_Materyaller" in rel:
                 return
             found[str(rp).lower()] = rp
@@ -1785,6 +2121,13 @@ def get_session_files(conv_id: str) -> Dict[str, Any]:
         except Exception:
             pass
 
+    # 1c) Claude Code sessions: Write/Edit tool targets from the `.jsonl` transcript
+    claude_path = _find_claude_transcript(conv_id)
+    if claude_path is not None:
+        _msgs, written = _read_claude_transcript(claude_path)
+        for fp in written:
+            _add_file(Path(fp))
+
     # 2) Custom project patterns configured in workspace.json
     for pat in CUSTOM_PROJECT_PATTERNS:
         regex_str = str(pat.get("target_regex", "")).strip()
@@ -1817,7 +2160,7 @@ def get_session_files(conv_id: str) -> Dict[str, Any]:
                                 for f in d.iterdir():
                                     _add_file(f)
 
-    # 2b) Generic course/item folder scan under 02_Odev_Cozumleri
+    # 2b) Generic course/item scan across topic notes, homework, LaTeX TeX & compiled PDFs
     for course in COURSES:
         m_gen = re.search(rf"{re.escape(course)}\s*/\s*([^\s(|]+)", target, re.I)
         if m_gen:
@@ -1825,6 +2168,21 @@ def get_session_files(conv_id: str) -> Dict[str, Any]:
             cand_dir = ROOT_DIR / course / "02_Odev_Cozumleri" / item_stem
             if cand_dir.is_dir():
                 for f in cand_dir.iterdir():
+                    _add_file(f)
+            for sub_rel in (
+                "01_Konu_Anlatimlari",
+                "02_Odev_Cozumleri",
+                "03_LaTeX_Kaynaklari",
+                "03_LaTeX_Kaynaklari/TeX",
+            ):
+                sdir = ROOT_DIR / course / sub_rel
+                if sdir.is_dir():
+                    for f in sdir.glob(f"{item_stem}.*"):
+                        if f.suffix.lower() in (".md", ".tex", ".pdf", ".xlsx", ".xlsm", ".m"):
+                            _add_file(f)
+            pdf_dir = ROOT_DIR / course / "03_LaTeX_Kaynaklari" / "PDF"
+            if pdf_dir.is_dir():
+                for f in pdf_dir.rglob(f"{item_stem}.pdf"):
                     _add_file(f)
 
     deliv_tokens = [d.lower() for d in DELIVERABLE_SUBDIRS] + ["teslim", "deliverable"]
@@ -1904,8 +2262,47 @@ class PanelHandler(BaseHTTPRequestHandler):
         req_path = parsed_url.path
         if req_path in ("/", "/index.html"):
             self._send_html(HTML_PATH)
+        elif req_path == "/styles.css":
+            if not CSS_PATH.exists():
+                self.send_error(404, "styles.css not found")
+                return
+            body = CSS_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif req_path == "/app.js":
+            if not JS_PATH.exists():
+                self.send_error(404, "app.js not found")
+                return
+            body = JS_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif req_path == "/harita":
             self._send_html(MAP_HTML_PATH)
+        elif req_path == "/api/terminology/status":
+            code, res = audit_api.get_terminology_status(ROOT_DIR, SCRIPTS_DIR)
+            self._send_json(code, res)
+        elif req_path == "/api/audit/files":
+            qs = parse_qs(parsed_url.query)
+            c_str = (qs.get("course") or [""])[0].strip()
+            s_str = (qs.get("status") or [""])[0].strip()
+            self._send_json(
+                200,
+                audit_api.list_audit_files(
+                    ROOT_DIR, SCRIPTS_DIR, COURSES, course_filter=c_str, status_filter=s_str
+                ),
+            )
+        elif req_path == "/api/exam-packs":
+            qs = parse_qs(parsed_url.query)
+            c_str = (qs.get("course") or [""])[0].strip()
+            self._send_json(200, audit_api.list_exam_packs(ROOT_DIR, COURSES, course_filter=c_str))
         elif req_path == "/api/status":
             force = "force=1" in parsed_url.query
             self._send_json(200, build_status_payload(force_tasks=force))
@@ -1943,6 +2340,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         elif req_path == "/api/models/config":
             cfg_p = _resolve_runtime_cfg_path()
             self._send_json(200, phase5_api.get_model_settings(cfg_p))
+        elif req_path == "/api/usage/live":
+            qs = parse_qs(parsed_url.query)
+            force_ref = (qs.get("refresh") or ["0"])[0].strip() in ("1", "true", "yes")
+            self._send_json(200, _get_live_usage_snapshot(force=force_ref))
         elif req_path == "/api/conversation":
             qs = parse_qs(parsed_url.query)
             cid = (qs.get("id") or [""])[0].strip()
@@ -2026,7 +2427,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/models/config",
             "/api/actions/fix-latex",
             "/api/actions/audit-excel",
+            "/api/actions/dispatch-agent",
             "/api/telegram/ingest",
+            "/api/audit/select",
+            "/api/audit/run-selected",
+            "/api/audit/run-terminology",
+            "/api/exam-packs/build",
         ):
             self.send_error(404, "Not Found")
             return
@@ -2092,6 +2498,41 @@ class PanelHandler(BaseHTTPRequestHandler):
         if req_path == "/api/telegram/ingest":
             code, res = phase6_api.handle_telegram_ingest(ROOT_DIR, SCRIPTS_DIR, COURSES, body)
             panel_log("OK" if res.get("ok") else "HATA", f"telegram-ingest: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/audit/select":
+            code, res = audit_api.select_audit_files(ROOT_DIR, SCRIPTS_DIR, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"audit/select: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/audit/run-selected":
+            cfg_p = _resolve_runtime_cfg_path()
+            code, res = audit_api.run_selected_audit(ROOT_DIR, SCRIPTS_DIR, cfg_p, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"audit/run-selected: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/audit/run-terminology":
+            cfg_p = _resolve_runtime_cfg_path()
+            code, res = audit_api.run_selected_terminology(ROOT_DIR, SCRIPTS_DIR, cfg_p, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"audit/run-terminology: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/exam-packs/build":
+            cfg_p = _resolve_runtime_cfg_path()
+            plan_p = str(body.get("planPath") or body.get("plan") or "").strip()
+            code, res = audit_api.compile_exam_pack(ROOT_DIR, cfg_p, plan_p)
+            panel_log("OK" if res.get("ok") else "HATA", f"exam-packs/build: {res.get('message', '')}")
+            self._send_json(code, res)
+            return
+
+        if req_path == "/api/actions/dispatch-agent":
+            cfg_p = _resolve_runtime_cfg_path()
+            code, res = audit_api.dispatch_agent_job(ROOT_DIR, SCRIPTS_DIR, cfg_p, COURSES, body)
+            panel_log("OK" if res.get("ok") else "HATA", f"dispatch-agent: {res.get('message', '')}")
             self._send_json(code, res)
             return
 

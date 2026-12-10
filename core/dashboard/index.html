@@ -401,6 +401,7 @@
       justify-content: flex-end;
     }
   </style>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="container">
@@ -435,24 +436,39 @@
     <div id="desktopWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #d4a72c; background:#fff8c5; color:#6e4700; font-size:13px; font-weight:500;"></div>
     <div id="quarantineWarnBanner" style="display:none; margin-bottom:14px; padding:11px 14px; border-radius:8px; border:1px solid #ff8182; background:#ffebe9; color:#cf222e; font-size:13px; font-weight:500; justify-content:space-between; align-items:center; gap:12px;">
       <span id="quarantineWarnText"></span>
-      <button class="btn-sm danger" onclick="switchSecTab('quarantine')">🛡️ Karantinayı İncele</button>
+      <button class="btn-sm danger" onclick="switchMainTab('approvals'); switchSecTab('quarantine')">🛡️ Karantinayı İncele</button>
     </div>
 
+    <!-- Global Canlı İşleyiş Takip Kartı (tüm sekmelerde görünür) -->
+    <div id="liveRunBanner" class="live-run-banner" style="margin-bottom:12px;">
+      <div class="empty" style="padding:2px 0;">Henüz bu oturumda çalışan veya tamamlanan tur kaydı yok — yukarıdaki veya sekme içindeki butonlardan bir işlem başlatabilirsiniz.</div>
+    </div>
+
+    <!-- 6-Tab Navigation Bar -->
+    <nav id="mainTabsBar" class="main-tabs-bar" role="tablist" aria-label="Kontrol Paneli Sekmeleri">
+      <button class="main-tab-btn active" data-maintab="overview" onclick="switchMainTab('overview')">📊 Genel Bakış</button>
+      <button class="main-tab-btn" data-maintab="queue" onclick="switchMainTab('queue')">⚡ Kuyruk &amp; İşlemler <span id="tabBadge_queue" class="tab-pill">0</span></button>
+      <button class="main-tab-btn" data-maintab="audit" onclick="switchMainTab('audit')">🔍 Gece Denetimi <span id="tabBadge_audit" class="tab-pill">0</span></button>
+      <button class="main-tab-btn" data-maintab="approvals" onclick="switchMainTab('approvals')">✅ Onaylar &amp; Karantina <span id="tabBadge_approvals" class="tab-pill">0</span></button>
+      <button class="main-tab-btn" data-maintab="knowledge" onclick="switchMainTab('knowledge')">📚 Bilgi, Paketler &amp; Git</button>
+      <button class="main-tab-btn" data-maintab="settings" onclick="switchMainTab('settings')">⚙️ Ayarlar, Analitik &amp; Telegram</button>
+    </nav>
+
+    <!-- TAB 1: GENEL BAKIŞ -->
+    <section id="tabPane_overview" class="main-tab-pane active">
     <div class="controls">
       <button id="btn_run_newfile" class="primary" title="Yeni eklenen veya bekleyen ham dosyaları tespit edip işler (NewFileWatch)" onclick="runAction('run_newfile', this)">▶ Şimdi Çalıştır (NewFileWatch)</button>
+      <button id="btn_run_project_loop" class="primary" style="background:#7e22ce; border-color:#6b21a8; color:#ffffff; font-weight:600;" title="Proje fazlarını gerçek Claude /usage kotasına göre kontrol edip sıradaki fazı başlatır" onclick="runAction('run_project_loop', this)">🚀 Proje Fazı Başlat (Claude)</button>
       <button id="btn_run_organize" title="Yalnızca kökteki dağınık dosyaları ve medyaları ders klasörlerine taşır, kuyruğu yeniler (Organize)" onclick="runAction('run_organize', this)">🗂️ Sadece Düzenle (Organize)</button>
       <button id="btn_run_night_pipeline" title="Kuyruğu işler + Gece Denetimi + Günlük Özet PDF sürecini baştan sona çalıştırır (NightPipeline)" onclick="runAction('run_night_pipeline', this)">🌙 Gece Hattını Başlat</button>
       <button id="btn_run_audit" title="Yeni dosya işlemeden yalnızca mevcut dosyaların kalite/diyagram denetimini yapar ve Günlük Özet PDF üretir (DailyAudit)" onclick="runAction('run_audit', this)">📋 Sadece Denetim &amp; Özet (DailyAudit)</button>
+      <button id="btn_run_terminology" title="Teknik terim kısıtlarını 0-token tarama + Hydrogen Low mikro karar + Python cerrahi düzeltme ile denetler (TerminologyAudit)" onclick="runAction('run_terminology', this)">🔤 Terminoloji Denetimi</button>
       <button id="topPauseBtn" class="warn" onclick="togglePauseLock()">⏸ Güvenli Duraklat</button>
       <button class="danger" onclick="clearStaleLock()">🔓 Bayat Kilidi Temizle</button>
       <button onclick="window.open('/harita', '_blank')">🗺️ Dosya Haritası</button>
       <button onclick="runAction('refresh_map', this)">🔄 Haritayı Güncelle</button>
       <button onclick="openDryRunModal()">🧪 Dry-Run Önizle</button>
       <button onclick="runAction('open_log', this)">📄 izleyici.log Aç</button>
-    </div>
-
-    <div id="liveRunBanner" class="live-run-banner">
-      <div class="empty" style="padding:2px 0;">Henüz bu oturumda çalışan veya tamamlanan tur kaydı yok — yukarıdaki butonlardan bir işlem başlatabilirsiniz.</div>
     </div>
 
     <div class="cards">
@@ -476,7 +492,11 @@
         </div>
         <div id="cardQuotaVal" class="card-val" style="margin-top:6px;">—</div>
         <div id="cardQuotaSub" class="card-sub">—</div>
+        <div id="cardLiveUsageWrap" style="margin-top:8px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.18); font-size:12px; display:flex; flex-direction:column; gap:6px;">
+          <div style="color:var(--muted);">Kota bilgisi yükleniyor...</div>
+        </div>
         <div class="card-actions">
+          <button id="refreshUsageBtn" class="btn-sm" onclick="refreshLiveUsage(this)">🔄 Kota Yenile</button>
           <button id="probeQuotaBtn" class="btn-sm primary" onclick="probeQuota(this)">⚡ Şimdi Test Et</button>
           <button id="manualLockBtn" class="btn-sm warn" onclick="toggleManualQuotaLock(this)">🔒 Manuel Yedek Kilidi</button>
           <button class="btn-sm" onclick="openModelSettingsModal()">⚙️ Model Ayarları</button>
@@ -497,13 +517,10 @@
     <div class="grid-2">
       <div class="panel">
         <div class="panel-head">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span>Öncelik Kuyruğu & Bekleyen Ham Dosyalar</span>
-            <span id="queueCountBadge" class="badge badge-muted">0</span>
-          </div>
-          <button id="rescanQueueBtn" class="btn-sm" onclick="rescanQueue(this)">🔄 Tekrar Tara</button>
+          <span>🕒 Son Çalışan 5 Oturum</span>
+          <button class="btn-sm" onclick="switchMainTab('queue')">Tüm Geçmiş →</button>
         </div>
-        <div class="panel-body" id="queueContainer"></div>
+        <div class="panel-body" id="overviewRecentSessions"><div class="empty">Yükleniyor...</div></div>
       </div>
 
       <div class="panel">
@@ -514,196 +531,330 @@
         <div class="panel-body" id="tasksContainer"></div>
       </div>
     </div>
+    </section>
 
-    <div class="panel" style="margin-bottom: 16px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-tab="izleyici" onclick="switchLogTab('izleyici', this)">izleyici.log <span id="logCnt_izleyici" class="tab-cnt">0</span></button>
-          <button class="tab-btn" data-tab="canliCikti" onclick="switchLogTab('canliCikti', this)">canli-cikti.log <span id="logCnt_canliCikti" class="tab-cnt">0</span></button>
-          <button class="tab-btn" data-tab="canliHata" onclick="switchLogTab('canliHata', this)">canli-hata.log <span id="logCnt_canliHata" class="tab-cnt">0</span></button>
-          <button class="tab-btn" data-tab="telegramBot" onclick="switchLogTab('telegramBot', this)">🤖 telegram-bot.log <span id="logCnt_telegramBot" class="tab-cnt">0</span></button>
-          <button class="tab-btn" data-tab="panel" onclick="switchLogTab('panel', this)">Panel Günlüğü <span id="logCnt_panel" class="tab-cnt">0</span></button>
-        </div>
-        <div class="filter-bar">
-          <input type="text" id="logSearchInput" class="filter-input" style="width:180px;" placeholder="Loglarda filtrele..." oninput="renderLogs()" />
-          <span id="logUpdatedLabel" style="font-size:11.5px; color:var(--muted); white-space:nowrap;">—</span>
-          <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer; white-space:nowrap;">
-            <input type="checkbox" id="pinBottom" checked /> En alta sabitle
-          </label>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div id="logBox" class="log-box">Yükleniyor...</div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
+    <!-- TAB 2: KUYRUK & İŞLEMLER -->
+    <section id="tabPane_queue" class="main-tab-pane">
+      <div class="panel" style="margin-bottom: 16px;">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
-            <span>🔍 Global Bilgi Arama (FTS5) &amp; Çalışma Yardımcıları</span>
+            <span>Öncelik Kuyruğu &amp; Bekleyen Ham Dosyalar (FastLane / HeavyLane)</span>
+            <span id="queueCountBadge" class="badge badge-muted">0</span>
           </div>
-          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-            <select id="studyAidCourse" class="filter-input" style="width:110px; padding:4px 8px;"></select>
-            <button class="btn-sm" onclick="genStudyAid('formula', this)">📐 Formül</button>
-            <button class="btn-sm" onclick="genStudyAid('anki', this)">🃏 Anki</button>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn-sm" style="background:#f3e8ff; border-color:#a855f7; color:#581c87; font-weight:600;" onclick="runAction('run_project_loop', this)">🚀 Sıradaki Proje Fazını Başlat</button>
+            <button id="rescanQueueBtn" class="btn-sm" onclick="rescanQueue(this)">🔄 Tekrar Tara</button>
           </div>
         </div>
-        <div class="panel-body">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <input type="text" id="ftsQueryInput" class="filter-input" style="flex:1 1 180px;" placeholder="Tüm notlarda ve önbellekte ara (ör. Simplex, Hessian, Nusselt)..." onkeydown="if(event.key==='Enter') runKnowledgeSearch()" />
-            <button class="primary btn-sm" onclick="runKnowledgeSearch()">Ara</button>
-          </div>
-          <div id="ftsResultsBox"><div class="empty">Arama yapmak için bir terim girin.</div></div>
-        </div>
+        <div class="panel-body" id="queueContainer"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel" style="margin-bottom: 16px;">
         <div class="panel-head">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span>📅 Teslim Takvimi (Deadlines)</span>
-            <span id="deadlinesBadge" class="badge badge-muted">0</span>
+          <div class="tabs">
+            <button class="tab-btn active" data-tab="izleyici" onclick="switchLogTab('izleyici', this)">izleyici.log <span id="logCnt_izleyici" class="tab-cnt">0</span></button>
+            <button class="tab-btn" data-tab="canliCikti" onclick="switchLogTab('canliCikti', this)">canli-cikti.log <span id="logCnt_canliCikti" class="tab-cnt">0</span></button>
+            <button class="tab-btn" data-tab="canliHata" onclick="switchLogTab('canliHata', this)">canli-hata.log <span id="logCnt_canliHata" class="tab-cnt">0</span></button>
+            <button class="tab-btn" data-tab="telegramBot" onclick="switchLogTab('telegramBot', this)">🤖 telegram-bot.log <span id="logCnt_telegramBot" class="tab-cnt">0</span></button>
+            <button class="tab-btn" data-tab="panel" onclick="switchLogTab('panel', this)">Panel Günlüğü <span id="logCnt_panel" class="tab-cnt">0</span></button>
           </div>
-        </div>
-        <div class="panel-body">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <select id="dlCourse" class="filter-input" style="flex:0 0 95px;"></select>
-            <input type="text" id="dlTitle" class="filter-input" style="flex:1 1 140px;" placeholder="Teslim başlığı..." />
-            <input type="datetime-local" id="dlDue" class="filter-input" style="flex:1 1 155px;" />
-            <button class="primary btn-sm" onclick="addDeadlineItem()">+ Ekle</button>
-          </div>
-          <div id="deadlinesBox"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span>🧐 İnsan Onayı / İnceleme Kuyruğu (_Inceleme_Gerekli)</span>
-          <span id="reviewCountBadge" class="badge badge-muted">0</span>
-        </div>
-        <button class="btn-sm" onclick="refreshReviewQueue()">↻ Yenile</button>
-      </div>
-      <div class="panel-body" id="reviewQueueContainer"></div>
-    </div>
-
-    <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-sectab="staging" onclick="switchSecTab('staging', this)">📦 Staging &amp; Onaylı Aktarım <span id="stagingBadge" class="badge badge-muted" style="margin-left:4px;">0</span></button>
-          <button class="tab-btn" data-sectab="git" onclick="switchSecTab('git', this)">🕰️ Sürüm Geçmişi (Git Rollback)</button>
-          <button class="tab-btn" data-sectab="quarantine" onclick="switchSecTab('quarantine', this)">🛡️ Karantina (_Karantina) <span id="quarantineBadge" class="badge badge-muted" style="margin-left:4px;">0</span></button>
-        </div>
-        <div style="display:flex; gap:10px; align-items:center;">
-          <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer; display:flex; align-items:center; gap:5px;">
-            <input type="checkbox" id="requireApprovalCb" onchange="toggleStagingApprovalMode(this.checked)" /> Onaylı Aktarım Modu
-          </label>
-          <button class="btn-sm" onclick="refreshPhase3Panels()">↻ Yenile</button>
-        </div>
-      </div>
-      <div class="panel-body" id="secPanelBody">
-        <div id="secTabStaging"></div>
-        <div id="secTabGit" style="display:none;"></div>
-        <div id="secTabQuarantine" style="display:none;"></div>
-      </div>
-    </div>
-
-    <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span>Konuşma Geçmişleri (oturumlar.json)</span>
-          <span id="sessionsCountBadge" class="badge badge-muted">0</span>
-        </div>
-        <div class="filter-bar">
-          <input type="text" id="sessionSearch" class="filter-input" placeholder="Ders, ödev veya model ara..." oninput="renderSessions()" />
-          <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer;">
-            <input type="checkbox" id="sessionOnlyOk" onchange="renderSessions()" /> Sadece başarılı (0)
-          </label>
-        </div>
-      </div>
-      <div class="panel-body" id="sessionsContainer"></div>
-    </div>
-
-    <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
-          <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
-        </div>
-        <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
-      </div>
-      <div class="panel-body">
-        <div id="anlTabCharts">
-          <div class="cards" style="margin-bottom:12px;">
-            <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
-            <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
-            <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
-          </div>
-          <div class="grid-2" style="margin-bottom:8px;">
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
-              <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
-            </div>
-            <div>
-              <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
-              <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
-            </div>
-          </div>
-        </div>
-        <div id="anlTabNotify" style="display:none;">
-          <div class="filter-bar" style="margin-bottom:10px;">
-            <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
-              <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+          <div class="filter-bar">
+            <input type="text" id="logSearchInput" class="filter-input" style="width:180px;" placeholder="Loglarda filtrele..." oninput="renderLogs()" />
+            <span id="logUpdatedLabel" style="font-size:11.5px; color:var(--muted); white-space:nowrap;">—</span>
+            <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer; white-space:nowrap;">
+              <input type="checkbox" id="pinBottom" checked /> En alta sabitle
             </label>
-            <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
-              <option value="telegram">Telegram</option>
-              <option value="discord">Discord</option>
-              <option value="ntfy">ntfy</option>
-            </select>
-            <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
-            <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
-            <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
-            <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
-            <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
-            <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
           </div>
-          <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
-          <div id="notifyHistoryBox"></div>
+        </div>
+        <div class="panel-body">
+          <div id="logBox" class="log-box">Yükleniyor...</div>
         </div>
       </div>
-    </div>
 
-    <div class="panel" style="margin-bottom: 14px;">
-      <div class="panel-head">
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span>📱 İki Yönlü Telegram &amp; Hedefli Onarım (4-Kademeli TikZ / Audit-First Excel)</span>
-          <span id="tgStatusBadge" class="badge badge-muted">Telegram: Kontrol ediliyor...</span>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="grid-2" style="margin-bottom:0;">
-          <div class="msg-card" style="min-width:0;">
-            <div style="font-weight:600; font-size:13px; margin-bottom:8px;">🎨 4 Kademeli Görsel TikZ / LaTeX Onarımı</div>
-            <div class="filter-bar" style="margin-bottom:8px;">
-              <input type="text" id="tikzTexPath" class="filter-input" style="flex:1 1 180px;" placeholder="Göreli .tex yolu (ör. CS_101/03_LaTeX_Kaynaklari/not.tex)" />
-              <input type="text" id="tikzQuery" class="filter-input" style="flex:0 1 140px;" placeholder="Şekil etiketi / sorgu..." />
-              <button class="btn-sm primary" onclick="runTargetedFixLatex(this)">🔍 Tara &amp; Onar</button>
-            </div>
-            <div id="tikzResultBox" class="empty">Hedef .tex dosyası girin; aşama 1-4 staging alanında izole çalıştırılır.</div>
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>Oturum Geçmişi — 🤖 Otonom · 🚀 Proje · 📱 Telegram (oturumlar.json)</span>
+            <span id="sessionsCountBadge" class="badge badge-muted">0</span>
           </div>
-          <div class="msg-card" style="min-width:0;">
-            <div style="font-weight:600; font-size:13px; margin-bottom:8px;">📊 Kanıtlı Excel Röntgeni &amp; Audit-First Denetim</div>
-            <div class="filter-bar" style="margin-bottom:8px;">
-              <input type="text" id="excelFilePath" class="filter-input" style="flex:1 1 180px;" placeholder="Göreli .xlsx/.xlsm yolu" />
-              <input type="text" id="excelCell" class="filter-input" style="flex:0 0 90px;" placeholder="Hücre (ör. C5)" />
-              <button class="btn-sm primary" onclick="runTargetedAuditExcel(this)">🩻 Röntgen &amp; Denetle</button>
-            </div>
-            <div id="excelResultBox" class="empty">Yalnızca BUG_CONFIRMED durumunda staging onarımı açılır; NO_BUG_FOUND dosyaya dokunmaz.</div>
+          <div class="filter-bar">
+            <input type="text" id="sessionSearch" class="filter-input" placeholder="Ders, ödev, model veya kaynak (project/telegram/claude) ara..." oninput="renderSessions()" />
+            <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer;">
+              <input type="checkbox" id="sessionOnlyOk" onchange="renderSessions()" /> Sadece başarılı (0)
+            </label>
           </div>
         </div>
+        <div class="panel-body" id="sessionsContainer"></div>
       </div>
-    </div>
+    </section>
+
+    <!-- TAB 3: GECE DENETİMİ (AUDIT MERKEZİ) -->
+    <section id="tabPane_audit" class="main-tab-pane">
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>🔤 Terminoloji Denetimi (0-Token + Hydrogen Low) Durumu</span>
+            <span id="termStatusBadge" class="badge badge-muted">Yükleniyor...</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button class="btn-sm primary" onclick="runAction('run_terminology', this)" title="Tüm denetlenmemiş/değişen dosyalarda Terminoloji Denetimi başlatır">▶ Denetlenmemişleri Başlat</button>
+            <button class="btn-sm" onclick="refreshTerminologyStatus()">↻ Yenile</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="audit-kpi-row" style="margin-bottom:0;">
+            <div class="audit-kpi"><div class="audit-kpi-label">Aktif Terim Kuralı</div><div id="termKpiRules" class="audit-kpi-val" style="color:var(--blue, #0969da);">—</div></div>
+            <div class="audit-kpi"><div class="audit-kpi-label">Yok Sayılan (Beyaz Liste)</div><div id="termKpiIgnore" class="audit-kpi-val">—</div></div>
+            <div class="audit-kpi"><div class="audit-kpi-label">✅ Terminoloji Temiz</div><div id="termKpiAudited" class="audit-kpi-val" style="color:var(--green);">—</div></div>
+            <div class="audit-kpi"><div class="audit-kpi-label">⏳ Denetlenmedi</div><div id="termKpiPending" class="audit-kpi-val" style="color:var(--yellow);">—</div></div>
+            <div class="audit-kpi"><div class="audit-kpi-label">🔄 Değişti (Tekrar)</div><div id="termKpiModified" class="audit-kpi-val" style="color:var(--red);">—</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="audit-kpi-row">
+        <div class="audit-kpi"><div class="audit-kpi-label">Toplam İşlenmiş Dosya</div><div id="auditKpiTotal" class="audit-kpi-val">0</div></div>
+        <div class="audit-kpi"><div class="audit-kpi-label">✅ Denetlendi</div><div id="auditKpiAudited" class="audit-kpi-val" style="color:var(--green);">0</div></div>
+        <div class="audit-kpi"><div class="audit-kpi-label">⏳ Denetlenmedi</div><div id="auditKpiPending" class="audit-kpi-val" style="color:var(--yellow);">0</div></div>
+        <div class="audit-kpi"><div class="audit-kpi-label">🔄 Değişti (Tekrar)</div><div id="auditKpiModified" class="audit-kpi-val" style="color:var(--red);">0</div></div>
+        <div class="audit-kpi"><div class="audit-kpi-label">🌙 Geceye Seçili</div><div id="auditKpiForced" class="audit-kpi-val" style="color:var(--purple);">0</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>🔍 Gece Denetimi (DailyAudit) Dosya Seçimi ve Takip Merkezi</span>
+            <span id="auditSelectedCount" class="badge badge-muted">0 dosya seçili</span>
+          </div>
+          <button class="btn-sm" onclick="refreshAuditCenter(true)">↻ Yenile</button>
+        </div>
+        <div class="panel-body">
+          <div class="audit-toolbar">
+            <div class="audit-filters">
+              <select id="auditCourseFilter" class="filter-input" style="min-width:130px;" onchange="renderAuditTable()">
+                <option value="all">Tüm Dersler</option>
+              </select>
+              <select id="auditStatusFilter" class="filter-input" style="min-width:165px;" onchange="renderAuditTable()">
+                <option value="all">Tüm Durumlar</option>
+                <option value="pending">⏳ Denetlenmedi</option>
+                <option value="audited">✅ Denetlendi</option>
+                <option value="modified">🔄 Değişti (Tekrar Denetlenmeli)</option>
+                <option value="forced">🌙 Geceye Seçili</option>
+                <option value="term_pending">🔤 Terminoloji Bekliyor</option>
+                <option value="term_audited">🔤 Terminoloji Denetlendi</option>
+              </select>
+              <input type="text" id="auditSearchInput" class="filter-input" style="min-width:200px;" placeholder="Dosya adı veya yol ara..." oninput="renderAuditTable()" />
+            </div>
+            <div class="audit-actions">
+              <button class="btn-sm primary" onclick="auditSelectAction(true, this)">🌙 Gece Denetimine Ekle</button>
+              <button class="btn-sm" onclick="auditSelectAction(false, this)">🚫 Seçimden Çıkar</button>
+              <button class="btn-sm warn" onclick="auditRunSelectedNow(this)">▶️ Seçilileri Şimdi Denetle</button>
+              <button class="btn-sm" onclick="auditRunTerminologySelected(this)" title="Seçili dosyalarda (seçim yoksa tüm denetlenmemiş dosyalarda) Terminoloji Denetimi başlatır">🔤 Terminoloji Denetimi</button>
+            </div>
+          </div>
+          <div class="audit-table-wrap">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th style="width:32px; text-align:center;"><input type="checkbox" id="auditSelectAllCb" onchange="toggleAuditSelectAll(this.checked)" title="Görünenlerin tümünü seç" /></th>
+                  <th>Dosya</th>
+                  <th>Ders</th>
+                  <th>Tür</th>
+                  <th>Durum</th>
+                  <th>Terminoloji</th>
+                  <th>Son Denetim</th>
+                  <th>Model</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody">
+                <tr><td colspan="8" class="empty" style="text-align:center; padding:18px;">Denetim listesi yükleniyor...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ONAYLAR, İNCELEME & KARANTİNA -->
+    <section id="tabPane_approvals" class="main-tab-pane">
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>🧐 İnsan Onayı / İnceleme Kuyruğu (_Inceleme_Gerekli)</span>
+            <span id="reviewCountBadge" class="badge badge-muted">0</span>
+          </div>
+          <button class="btn-sm" onclick="refreshReviewQueue()">↻ Yenile</button>
+        </div>
+        <div class="panel-body" id="reviewQueueContainer"></div>
+      </div>
+
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div class="tabs">
+            <button class="tab-btn active" data-sectab="staging" onclick="switchSecTab('staging', this)">📦 Staging &amp; Onaylı Aktarım <span id="stagingBadge" class="badge badge-muted" style="margin-left:4px;">0</span></button>
+            <button class="tab-btn" data-sectab="quarantine" onclick="switchSecTab('quarantine', this)">🛡️ Karantina (_Karantina) <span id="quarantineBadge" class="badge badge-muted" style="margin-left:4px;">0</span></button>
+          </div>
+          <div style="display:flex; gap:10px; align-items:center;">
+            <label style="font-size:12px; font-weight:400; color:var(--muted); cursor:pointer; display:flex; align-items:center; gap:5px;">
+              <input type="checkbox" id="requireApprovalCb" onchange="toggleStagingApprovalMode(this.checked)" /> Onaylı Aktarım Modu
+            </label>
+            <button class="btn-sm" onclick="refreshPhase3Panels()">↻ Yenile</button>
+          </div>
+        </div>
+        <div class="panel-body" id="secPanelBody">
+          <div id="secTabStaging"></div>
+          <div id="secTabQuarantine" style="display:none;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: BİLGİ ARAMA, PAKETLER & SÜRÜM (GIT) -->
+    <section id="tabPane_knowledge" class="main-tab-pane">
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span>🔍 Global Bilgi Arama (FTS5) &amp; Çalışma Yardımcıları</span>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <select id="studyAidCourse" class="filter-input" style="width:110px; padding:4px 8px;"></select>
+              <button class="btn-sm" onclick="genStudyAid('formula', this)">📐 Formül</button>
+              <button class="btn-sm" onclick="genStudyAid('anki', this)">🃏 Anki</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="filter-bar" style="margin-bottom:10px;">
+              <input type="text" id="ftsQueryInput" class="filter-input" style="flex:1 1 180px;" placeholder="Tüm notlarda ve önbellekte ara (ör. Simplex, Hessian, Nusselt)..." onkeydown="if(event.key==='Enter') runKnowledgeSearch()" />
+              <button class="primary btn-sm" onclick="runKnowledgeSearch()">Ara</button>
+            </div>
+            <div id="ftsResultsBox"><div class="empty">Arama yapmak için bir terim girin.</div></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span>📅 Teslim Takvimi (Deadlines)</span>
+              <span id="deadlinesBadge" class="badge badge-muted">0</span>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="filter-bar" style="margin-bottom:10px;">
+              <select id="dlCourse" class="filter-input" style="flex:0 0 95px;"></select>
+              <input type="text" id="dlTitle" class="filter-input" style="flex:1 1 140px;" placeholder="Teslim başlığı..." />
+              <input type="datetime-local" id="dlDue" class="filter-input" style="flex:1 1 155px;" />
+              <button class="primary btn-sm" onclick="addDeadlineItem()">+ Ekle</button>
+            </div>
+            <div id="deadlinesBox"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>📦 Sınav Paketleri (exam-pack.py)</span>
+            <span id="examPacksBadge" class="badge badge-muted">0</span>
+          </div>
+          <button class="btn-sm" onclick="refreshExamPacks()">↻ Yenile</button>
+        </div>
+        <div class="panel-body" id="examPacksBox"><div class="empty">Sınav paketleri yükleniyor...</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <span>🕰️ Sürüm Geçmişi (Git Rollback)</span>
+          <button class="btn-sm" onclick="refreshGitPanelStandalone()">↻ Geçmişi Yenile</button>
+        </div>
+        <div class="panel-body">
+          <div id="secTabGit"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: AYARLAR, ANALİTİK & TELEGRAM -->
+    <section id="tabPane_settings" class="main-tab-pane">
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div class="tabs">
+            <button class="tab-btn active" data-anltab="charts" onclick="switchAnlTab('charts', this)">📊 Analitik &amp; Kota Grafikleri</button>
+            <button class="tab-btn" data-anltab="notify" onclick="switchAnlTab('notify', this)">🔔 Bildirim Ayarları &amp; Test</button>
+          </div>
+          <button class="btn-sm" onclick="refreshPhase5Metrics(true)">↻ Metrikleri Yenile</button>
+        </div>
+        <div class="panel-body">
+          <div id="anlTabCharts">
+            <div class="cards" style="margin-bottom:12px;">
+              <div class="card"><div class="card-label">Toplam İşlem</div><div id="kpiTotalRuns" class="card-val">0</div><div id="kpiSuccessRate" class="card-sub">Başarı: —</div></div>
+              <div class="card"><div class="card-label">Yedek Model (Fallback)</div><div id="kpiFallbackRate" class="card-val">0%</div><div id="kpiFallbackCount" class="card-sub">0 geçiş</div></div>
+              <div class="card"><div class="card-label">Ortalama Süre</div><div id="kpiAvgDur" class="card-val">0 sn</div><div id="kpiPdfRetries" class="card-sub">PDF Tekrar: 0</div></div>
+            </div>
+            <div class="grid-2" style="margin-bottom:8px;">
+              <div>
+                <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Model Kullanım Dağılımı</div>
+                <div id="modelChartBox"><div class="empty">Henüz telemetri kaydı yok.</div></div>
+              </div>
+              <div>
+                <div style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px;">Ders Bazlı İşlem Yoğunluğu</div>
+                <div id="courseChartBox"><div class="empty">Henüz ders metriği yok.</div></div>
+              </div>
+            </div>
+          </div>
+          <div id="anlTabNotify" style="display:none;">
+            <div class="filter-bar" style="margin-bottom:10px;">
+              <label style="font-size:13px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="checkbox" id="notifyEnabledCb" /> Bildirimler Aktif
+              </label>
+              <select id="notifyProviderSel" class="filter-input" style="min-width:130px;">
+                <option value="telegram">Telegram</option>
+                <option value="discord">Discord</option>
+                <option value="ntfy">ntfy</option>
+              </select>
+              <label style="font-size:12px; color:var(--muted);">Sessiz Başlangıç:</label>
+              <input type="text" id="notifyQuietStart" class="filter-input" style="min-width:75px; width:80px;" placeholder="01:00" />
+              <label style="font-size:12px; color:var(--muted);">Bitiş:</label>
+              <input type="text" id="notifyQuietEnd" class="filter-input" style="min-width:75px; width:80px;" placeholder="08:00" />
+              <button class="btn-sm primary" onclick="saveNotifySettings(this)">💾 Kaydet</button>
+              <button class="btn-sm warn" onclick="sendTestNotification(this)">🔔 Test Bildirimi Gönder</button>
+            </div>
+            <div id="notifyEnvBadges" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;"></div>
+            <div id="notifyHistoryBox"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span>📱 İki Yönlü Telegram &amp; Hedefli Onarım (4-Kademeli TikZ / Audit-First Excel)</span>
+            <span id="tgStatusBadge" class="badge badge-muted">Telegram: Kontrol ediliyor...</span>
+          </div>
+          <button class="btn-sm warn" onclick="sendTestNotification(this)">🤖 Telegram Bot Testi</button>
+        </div>
+        <div class="panel-body">
+          <div class="grid-2" style="margin-bottom:0;">
+            <div class="msg-card" style="min-width:0;">
+              <div style="font-weight:600; font-size:13px; margin-bottom:8px;">🎨 4 Kademeli Görsel TikZ / LaTeX Onarımı</div>
+              <div class="filter-bar" style="margin-bottom:8px;">
+                <input type="text" id="tikzTexPath" class="filter-input" style="flex:1 1 180px;" placeholder="Göreli .tex yolu (ör. CS_101/03_LaTeX_Kaynaklari/not.tex)" />
+                <input type="text" id="tikzQuery" class="filter-input" style="flex:0 1 140px;" placeholder="Şekil etiketi / sorgu..." />
+                <button class="btn-sm primary" onclick="runTargetedFixLatex(this)">🔍 Tara &amp; Onar</button>
+              </div>
+              <div id="tikzResultBox" class="empty">Hedef .tex dosyası girin; aşama 1-4 staging alanında izole çalıştırılır.</div>
+            </div>
+            <div class="msg-card" style="min-width:0;">
+              <div style="font-weight:600; font-size:13px; margin-bottom:8px;">📊 Kanıtlı Excel Röntgeni &amp; Audit-First Denetim</div>
+              <div class="filter-bar" style="margin-bottom:8px;">
+                <input type="text" id="excelFilePath" class="filter-input" style="flex:1 1 180px;" placeholder="Göreli .xlsx/.xlsm yolu" />
+                <input type="text" id="excelCell" class="filter-input" style="flex:0 0 90px;" placeholder="Hücre (ör. C5)" />
+                <button class="btn-sm primary" onclick="runTargetedAuditExcel(this)">🩻 Röntgen &amp; Denetle</button>
+              </div>
+              <div id="excelResultBox" class="empty">Yalnızca BUG_CONFIRMED durumunda staging onarımı açılır; NO_BUG_FOUND dosyaya dokunmaz.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div id="convModal" class="modal-backdrop" onclick="if(event.target===this) closeConvModal()">
@@ -772,6 +923,7 @@
             <option value="Organize">Organize</option>
             <option value="NightPipeline">NightPipeline</option>
             <option value="DailyAudit">DailyAudit</option>
+            <option value="TerminologyAudit">TerminologyAudit</option>
           </select>
           <select id="dryRunCourseSel" class="filter-input" style="min-width:120px;"><option value="">Tüm Dersler</option></select>
           <button class="btn-sm primary" onclick="executeDryRun(this)">▶ Simülasyonu Çalıştır</button>
@@ -899,6 +1051,72 @@
         if (q.errorCode) meta.push(`Son Kod: ${q.errorCode}`);
         if (q.backoffStep) meta.push(`Backoff: ${q.backoffStep}`);
         document.getElementById('cardQuotaSub').textContent = meta.length ? meta.join(' • ') : 'Ana modeller kullanılabilir';
+      }
+    }
+
+    function renderLiveUsage(liveUsage) {
+      const wrap = document.getElementById('cardLiveUsageWrap');
+      if (!wrap) return;
+      if (!liveUsage || liveUsage.loading) {
+        wrap.innerHTML = '<div style="color:var(--muted);">⏳ Gemini + Claude kota bilgisi sorgulanıyor...</div>';
+        return;
+      }
+      const rows = [];
+      const agy = liveUsage.agy;
+      if (agy && agy.ok && Array.isArray(agy.groups)) {
+        const gemGrp = agy.groups.find(g => String(g.name || '').toLowerCase().includes('gemini')) || agy.groups[0];
+        if (gemGrp && Array.isArray(gemGrp.buckets)) {
+          const parts = gemGrp.buckets.map(b => {
+            const win = String(b.window || '').toLowerCase();
+            const lbl = (win === 'weekly' || String(b.name || '').toLowerCase().includes('weekly')) ? 'Haftalık' : '5 Saat';
+            if (b.disabled) return `<span>${lbl}: <b>Devre dışı</b></span>`;
+            const pct = Math.round(Math.max(0, Math.min(1, Number(b.remaining_fraction || 0))) * 100);
+            const col = pct >= 50 ? '#22c55e' : (pct >= 20 ? '#eab308' : '#ef4444');
+            return `<span>${lbl}: <b style="color:${col};">%${pct}</b></span>`;
+          });
+          rows.push(`<div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;"><span>🔷 <b>Gemini (agy)</b></span><span>${parts.join(' · ')}</span></div>`);
+        }
+      } else if (agy && agy.error) {
+        rows.push(`<div style="color:var(--muted);">🔷 Gemini (agy): ${esc(agy.error)}</div>`);
+      }
+
+      const cl = liveUsage.claude;
+      if (cl && cl.installed) {
+        const plan = cl.plan_tier ? ` (${esc(String(cl.plan_tier).toUpperCase())})` : '';
+        const clParts = [];
+        if (cl.weekly_remaining_pct !== null && cl.weekly_remaining_pct !== undefined) {
+          const wp = Math.round(Number(cl.weekly_remaining_pct));
+          const wcol = wp >= 50 ? '#22c55e' : (wp >= 20 ? '#eab308' : '#ef4444');
+          clParts.push(`<span>Haftalık: <b style="color:${wcol};">%${wp}</b></span>`);
+        }
+        if (cl.session_remaining_pct !== null && cl.session_remaining_pct !== undefined) {
+          const sp = Math.round(Number(cl.session_remaining_pct));
+          const scol = sp >= 50 ? '#22c55e' : (sp >= 20 ? '#eab308' : '#ef4444');
+          clParts.push(`<span>5 Saat: <b style="color:${scol};">%${sp}</b></span>`);
+        }
+        let rightHtml = clParts.join(' · ');
+        if (!rightHtml) {
+          if (cl.paused) rightHtml = `<span style="color:#eab308;">● Beklemede (↻ ${esc(cl.pause_until || '?')})</span>`;
+          else if (cl.logged_in) rightHtml = '<span style="color:#22c55e;">● Müsait</span>';
+          else rightHtml = '<span style="color:#ef4444;">● Oturum Kapalı</span>';
+        }
+        rows.push(`<div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;"><span>🟣 <b>Claude Code${plan}</b></span><span>${rightHtml}</span></div>`);
+      }
+      if (liveUsage.updatedAt) {
+        rows.push(`<div style="font-size:11px; color:var(--muted); display:flex; justify-content:space-between;"><span>0-token sorgu: ${esc(liveUsage.updatedAt)}</span><span>agy usage + claude /usage</span></div>`);
+      }
+      wrap.innerHTML = rows.join('') || '<div style="color:var(--muted);">Kota verisi yok</div>';
+    }
+
+    async function refreshLiveUsage(btnEl = null) {
+      if (btnEl) { btnEl.disabled = true; btnEl.dataset.orig = btnEl.textContent; btnEl.textContent = '⏳ Yenileniyor...'; }
+      try {
+        const res = await fetch('/api/usage/live?refresh=1');
+        const data = await res.json();
+        renderLiveUsage(data);
+      } catch (e) {
+      } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = btnEl.dataset.orig || '🔄 Kota Yenile'; }
       }
     }
 
@@ -1081,6 +1299,7 @@
       quotaCountdownBaseSec = Number(quota.remainingSec || 0);
       quotaCountdownAtMs = Date.now();
       renderQuotaCard(quota);
+      renderLiveUsage(data.liveUsage);
 
       const queue = data.queue || [];
       const pending = data.pendingFiles || [];
@@ -1101,9 +1320,34 @@
       document.getElementById('cardNextVal').textContent = nextTask && nextTask.NextRun ? nextTask.NextRun.slice(11, 16) : '—';
       document.getElementById('cardNextSub').textContent = `Harita: ${data.mapLastUpdated || '—'}`;
 
+      function taskKindBadge(kind) {
+        const k = String(kind || 'Ders Notu');
+        if (k === 'Proje') return '<span class="badge" style="background:rgba(168,85,247,0.16); color:#c084fc; border:1px solid rgba(168,85,247,0.35);">🚀 Proje</span>';
+        if (k === 'Ödev / Soru') return '<span class="badge badge-blue">📝 Ödev / Soru</span>';
+        if (k === 'Sunum') return '<span class="badge badge-yellow">📊 Sunum</span>';
+        if (k === 'Denetim') return '<span class="badge badge-green">🔍 Denetim</span>';
+        if (k === 'Triyaj') return '<span class="badge badge-muted">🗂️ Triyaj</span>';
+        return `<span class="badge badge-muted">📖 ${esc(k)}</span>`;
+      }
+      function modelTagBadge(model) {
+        const m = String(model || '').trim();
+        if (!m) return '<span class="badge badge-muted">—</span>';
+        const low = m.toLowerCase();
+        if (low.startsWith('claude:')) {
+          return `<span class="badge" style="background:rgba(168,85,247,0.16); color:#c084fc; border:1px solid rgba(168,85,247,0.35);">🟣 ${esc(m)}</span>`;
+        }
+        if (low.includes('neon') || low.includes('carbon')) {
+          return `<span class="badge badge-blue">🧠 ${esc(m)}</span>`;
+        }
+        if (low.includes('hydrogen')) {
+          return `<span class="badge badge-green">⚡ ${esc(m)}</span>`;
+        }
+        return `<span class="badge badge-muted">${esc(m)}</span>`;
+      }
+
       let qHtml = '';
       if (queue.length) {
-        qHtml += '<table><thead><tr><th>Hat / Öncelik</th><th>Ders</th><th>Dosya</th><th>Durum</th><th>İşlemler</th></tr></thead><tbody>';
+        qHtml += '<table><thead><tr><th>Hat / Öncelik</th><th>Ders</th><th>Görev Türü</th><th>Model</th><th>Dosya</th><th>Durum</th><th>İşlemler</th></tr></thead><tbody>';
         qHtml += queue.map(q => {
           const k = `${String(q.Course || '').toLowerCase()}|${String(q.FileName || '').toLowerCase()}`;
           const fs = statusByKey.get(k);
@@ -1113,7 +1357,9 @@
           const stHtml = fs ? fileStatusBadge(fs.status, fs.reason) : `<span class="badge badge-muted">${esc(q.Category || 'Kuyrukta')}</span>`;
           return `<tr>
             <td style="white-space:nowrap;">${laneBadge(q.Lane)} <code>${esc(q.Tier)}</code> ${flags.join(' ')}</td>
-            <td>${esc(q.Course)}</td>
+            <td><b>${esc(q.Course)}</b></td>
+            <td style="white-space:nowrap;">${taskKindBadge(q.TaskKind)}</td>
+            <td style="white-space:nowrap;">${modelTagBadge(q.AssignedModel || q.Model)}</td>
             <td>${esc(q.FileName)}</td>
             <td>${stHtml}</td>
             <td>
@@ -1129,12 +1375,12 @@
       }
       if (pending.length) {
         qHtml += '<div style="margin-top:10px; font-size:12px; color:var(--muted);">Bekleyen ham dosyalar:</div>';
-        qHtml += '<table><thead><tr><th>Ders</th><th>Dosya</th><th>Durum</th><th>Boyut</th></tr></thead><tbody>';
+        qHtml += '<table><thead><tr><th>Ders</th><th>Görev Türü</th><th>Hedef Model</th><th>Dosya</th><th>Durum</th><th>Boyut</th></tr></thead><tbody>';
         qHtml += pending.map(p => {
           const k = `${String(p.course || '').toLowerCase()}|${String(p.name || '').toLowerCase()}`;
           const fs = statusByKey.get(k) || (p.relPath ? statusByKey.get(String(p.relPath).toLowerCase()) : null);
           const stHtml = fs ? fileStatusBadge(fs.status, fs.reason) : '<span class="badge badge-muted">Bekliyor</span>';
-          return `<tr><td>${esc(p.course)}</td><td>${esc(p.name)}</td><td>${stHtml}</td><td>${esc(p.sizeKB)} KB</td></tr>`;
+          return `<tr><td><b>${esc(p.course)}</b></td><td style="white-space:nowrap;">${taskKindBadge(p.taskKind)}</td><td style="white-space:nowrap;">${modelTagBadge(p.assignedModel)}</td><td>${esc(p.name)}</td><td>${stHtml}</td><td>${esc(p.sizeKB)} KB</td></tr>`;
         }).join('');
         qHtml += '</tbody></table>';
       }
@@ -1157,7 +1403,40 @@
         }).join('');
         qHtml += '</tbody></table>';
       }
-      if (!qHtml) qHtml = '<div class="empty">Bekleyen dosya veya kuyruk öğesi yok.</div>';
+      if (!qHtml) qHtml = '<div class="empty">Bekleyen ham dosya veya kuyruk öğesi yok.</div>';
+
+      const projPhases = Array.isArray(data.projectPhases) ? data.projectPhases : [];
+      if (projPhases.length) {
+        let pHtml = '<div style="margin-top:14px; font-size:13px; font-weight:700; color:#581c87;">🚀 Proje Faz Planları (Claude Code Otomatik Zamanlayıcı):</div>';
+        pHtml += '<table style="margin-top:6px;"><thead><tr><th>Ders</th><th>Faz</th><th>Kapsam</th><th>Model</th><th>Başlangıç</th><th>Haftalık Pay (Tahmin · Kul./Kap)</th><th>Durum</th></tr></thead><tbody>';
+        pHtml += projPhases.map(ph => {
+          let stBadge = '<span class="badge badge-muted">⏳ Bekliyor</span>';
+          if (ph.status === 'tamamlandi') {
+            stBadge = '<span class="badge badge-green">✅ Tamamlandı</span>';
+          } else if (ph.hasResume) {
+            stBadge = '<span class="badge badge-yellow">🔄 Devam Bekliyor (--resume)</span>';
+          } else if (ph.dateLocked && ph.isNext) {
+            stBadge = `<span class="badge badge-yellow">🔒 Tarih Kilitli (${esc(ph.startDate)})</span>`;
+          } else if (ph.isNext) {
+            stBadge = '<span class="badge" style="background:#f3e8ff; color:#581c87; border:1px solid #a855f7; font-weight:600;">🚀 Sıradaki / Hazır</span>';
+          } else if (ph.dateLocked) {
+            stBadge = '<span class="badge badge-muted">🔒 Tarih Kilitli</span>';
+          }
+          const shortTitle = ph.title.length > 68 ? ph.title.slice(0, 68) + '…' : ph.title;
+          return `<tr>
+            <td><b>${esc(ph.course)}</b></td>
+            <td style="white-space:nowrap;"><code>Faz ${esc(ph.fazNo)}</code></td>
+            <td>${esc(shortTitle)}</td>
+            <td style="white-space:nowrap;">${modelTagBadge(ph.model)}</td>
+            <td style="white-space:nowrap;">${esc(ph.startDate || '—')}</td>
+            <td style="white-space:nowrap;">Tahmin <b>%${esc(ph.budgetPct)}</b> <span style="color:var(--muted); font-size:11px;">(Haftalık: %${esc(ph.usedPct || 0)} / %${esc(ph.capPct)})</span></td>
+            <td style="white-space:nowrap;">${stBadge}</td>
+          </tr>`;
+        }).join('');
+        pHtml += '</tbody></table>';
+        qHtml += pHtml;
+      }
+
       document.getElementById('queueContainer').innerHTML = qHtml;
 
       const tasks = (data.tasks || []).filter(t => t.State !== 'Disabled');
@@ -1212,6 +1491,7 @@
         ['btn_run_organize', 'Organize', '🗂️ Sadece Düzenle (Organize)'],
         ['btn_run_night_pipeline', 'NightPipeline', '🌙 Gece Hattını Başlat'],
         ['btn_run_audit', 'DailyAudit', '📋 Sadece Denetim & Özet (DailyAudit)'],
+        ['btn_run_terminology', 'TerminologyAudit', '🔤 Terminoloji Denetimi'],
       ];
       btnMeta.forEach(([id, modeName, defLabel]) => {
         const b = document.getElementById(id);
@@ -1311,6 +1591,19 @@
 
     let currentModalConv = null;
 
+    function sessionSourceBadges(s) {
+      const kind = s.sourceKind || 'autonomous';
+      const src = kind === 'project'
+        ? '<span class="badge" style="background:#f3e8ff; color:#6b21a8; border:1px solid #d8b4fe;" title="Proje fazı (ProjectLoop / proje ajanı)">🚀 Proje</span>'
+        : kind === 'telegram'
+          ? '<span class="badge" style="background:#e0f2fe; color:#075985; border:1px solid #7dd3fc;" title="Telegram üzerinden başlatıldı">📱 Telegram</span>'
+          : '<span class="badge" style="background:#f1f5f9; color:#334155; border:1px solid #cbd5e1;" title="Otonom izleyici (watcher.ps1)">🤖 Otonom</span>';
+      const eng = (s.engine || 'agy') === 'claude'
+        ? '<span class="badge" style="background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd;">🟣 Claude</span>'
+        : '<span class="badge" style="background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;">🔷 agy</span>';
+      return `<span style="display:inline-flex; gap:4px; flex-wrap:wrap;">${src}${eng}</span>`;
+    }
+
     function renderSessions() {
       if (!lastData) return;
       const q = (document.getElementById('sessionSearch')?.value || '').trim().toLowerCase();
@@ -1325,7 +1618,9 @@
           arr = arr.filter(s =>
             String(s.Target || '').toLowerCase().includes(q) ||
             String(s.Model || '').toLowerCase().includes(q) ||
-            String(s.Timestamp || '').toLowerCase().includes(q)
+            String(s.Timestamp || '').toLowerCase().includes(q) ||
+            String(s.sourceKind || '').toLowerCase().includes(q) ||
+            String(s.engine || '').toLowerCase().includes(q)
           );
         }
         return arr;
@@ -1335,7 +1630,7 @@
         document.getElementById('sessionsContainer').innerHTML = '<div class="empty">Eşleşen konuşma kaydı yok.</div>';
         return;
       }
-      let sHtml = '<table><thead><tr><th>Zaman</th><th>Ödev / Doküman</th><th>Model</th><th>Çıkış</th><th>Süre</th><th>Token</th><th>İşlemler</th></tr></thead><tbody>';
+      let sHtml = '<table><thead><tr><th>Zaman</th><th>Kaynak</th><th>Ödev / Doküman</th><th>Model</th><th>Çıkış</th><th>Süre</th><th>Token</th><th>İşlemler</th></tr></thead><tbody>';
       sHtml += filtered.map(s => {
         const okBadge = s.ExitCode === 0 ? '<span class="badge badge-green">0</span>' : `<span class="badge badge-red">${esc(s.ExitCode)}</span>`;
         const vf = findVerif(s.Target);
@@ -1357,6 +1652,7 @@
           : '';
         return `<tr>
           <td style="white-space:nowrap;">${esc(s.Timestamp)}</td>
+          <td>${sessionSourceBadges(s)}</td>
           <td><strong>${esc(s.Target)}</strong></td>
           <td><code>${esc(s.Model)}</code></td>
           <td>${okBadge}</td>
@@ -1598,11 +1894,19 @@
         const res = await fetch('/api/status' + (forceTasks ? '?force=1' : ''));
         const data = await res.json();
         render(data);
+        if (typeof window.updateMainTabBadgesFromStatus === 'function') {
+          window.updateMainTabBadgesFromStatus(data);
+        }
       } catch (e) {
         document.getElementById('overallBadge').className = 'badge badge-red';
         document.getElementById('overallBadge').textContent = '● Sunucu Bağlantısı Yok';
       }
     }
+
+    window.previewFile = function(absPath, fileName) {
+      const ext = fileName && fileName.includes('.') ? '.' + fileName.split('.').pop().toLowerCase() : '.md';
+      return openFileObj({ path: absPath, name: fileName || absPath, ext });
+    };
 
     async function runAction(action, btnEl = null) {
       const prevText = btnEl ? btnEl.textContent : '';
@@ -1704,15 +2008,26 @@
     let lastSecRefreshAt = 0;
 
     function switchSecTab(tab, btn = null) {
-      currentSecTab = tab;
-      document.querySelectorAll('[data-sectab]').forEach(b => b.classList.toggle('active', b.dataset.sectab === tab));
-      document.getElementById('secTabStaging').style.display = tab === 'staging' ? 'block' : 'none';
-      document.getElementById('secTabGit').style.display = tab === 'git' ? 'block' : 'none';
-      document.getElementById('secTabQuarantine').style.display = tab === 'quarantine' ? 'block' : 'none';
-      try { localStorage.setItem('ake_sec_tab', tab); } catch (e) {}
-      updateUiHashState();
+      currentSecTab = (tab === 'quarantine') ? 'quarantine' : 'staging';
+      document.querySelectorAll('[data-sectab]').forEach(b => b.classList.toggle('active', b.dataset.sectab === currentSecTab));
+      const stEl = document.getElementById('secTabStaging');
+      const qEl = document.getElementById('secTabQuarantine');
+      if (stEl) stEl.style.display = currentSecTab === 'staging' ? 'block' : 'none';
+      if (qEl) qEl.style.display = currentSecTab === 'quarantine' ? 'block' : 'none';
+      try { localStorage.setItem('ake_sec_tab', currentSecTab); } catch (e) {}
       refreshPhase3Panels();
     }
+
+    async function refreshGitPanelStandalone() {
+      try {
+        const res = await fetch('/api/git/log?limit=20');
+        const d = await res.json();
+        renderGitTab(d);
+      } catch (e) {
+        logPanelEvent('HATA', 'Git geçmişi yüklenemedi: ' + e);
+      }
+    }
+    window.refreshGitPanelStandalone = refreshGitPanelStandalone;
 
     function updatePhase3Indicators(data) {
       const qCount = Number(data.quarantineCount || 0);
@@ -1740,7 +2055,7 @@
           qBanner.style.display = 'none';
         }
       }
-      if (Date.now() - lastSecRefreshAt > 6000) {
+      if (window.activeMainTab === 'approvals' && Date.now() - lastSecRefreshAt > 6000) {
         refreshPhase3Panels();
       }
     }
@@ -2049,10 +2364,7 @@
     }
 
     function updateUiHashState() {
-      const targetHash = `#sec=${encodeURIComponent(currentSecTab)}&anl=${encodeURIComponent(currentAnlTab)}&log=${encodeURIComponent(currentTab)}`;
-      if (window.location.hash !== targetHash) {
-        try { history.replaceState(null, '', targetHash); } catch (e) { window.location.hash = targetHash; }
-      }
+      // Main tab hash (#overview, #queue, #audit, ...) is managed by app.js
     }
 
     function restoreUiStateFromStorageOrHash() {
@@ -2060,14 +2372,17 @@
       try { savedTheme = localStorage.getItem('ake_theme') || 'light'; } catch (e) {}
       applyTheme(savedTheme);
 
-      const h = (window.location.hash || '').replace(/^#/, '');
-      const params = new URLSearchParams(h);
-      let sec = params.get('sec') || (localStorage.getItem('ake_sec_tab') || 'staging');
-      let anl = params.get('anl') || (localStorage.getItem('ake_anl_tab') || 'charts');
-      let log = params.get('log') || (localStorage.getItem('ake_log_tab') || 'izleyici');
-      if (['staging', 'git', 'quarantine'].includes(sec)) switchSecTab(sec);
+      let sec = 'staging';
+      let anl = 'charts';
+      let log = 'izleyici';
+      try {
+        sec = localStorage.getItem('ake_sec_tab') || 'staging';
+        anl = localStorage.getItem('ake_anl_tab') || 'charts';
+        log = localStorage.getItem('ake_log_tab') || 'izleyici';
+      } catch (e) {}
+      if (['staging', 'quarantine'].includes(sec)) switchSecTab(sec);
       if (['charts', 'notify'].includes(anl)) switchAnlTab(anl);
-      if (['izleyici', 'canliCikti', 'canliHata', 'panel'].includes(log)) switchLogTab(log);
+      if (['izleyici', 'canliCikti', 'canliHata', 'telegramBot', 'panel'].includes(log)) switchLogTab(log);
     }
 
     function switchAnlTab(tab) {
@@ -2398,23 +2713,20 @@
     window.addEventListener('hashchange', restoreUiStateFromStorageOrHash);
     restoreUiStateFromStorageOrHash();
     fetchStatus(true);
-    refreshPhase5Metrics(true);
-    refreshReviewQueue();
     let pollInFlight = false;
     let lastPollAt = 0;
     setInterval(async () => {
       if (!document.getElementById('autoRefresh').checked || pollInFlight) return;
       const lrState = String(lastData?.liveRun?.state || '').toLowerCase();
-      const minGap = (lrState === 'running' || lrState === 'starting') ? 1400 : 2800;
+      const minGap = (lrState === 'running' || lrState === 'starting') ? 1800 : 4500;
       if (Date.now() - lastPollAt < minGap) return;
       pollInFlight = true;
       lastPollAt = Date.now();
       try {
         await fetchStatus(false);
-        refreshPhase5Metrics(false);
-        if (Date.now() - lastReviewRefreshAt > 9000) {
-          lastReviewRefreshAt = Date.now();
-          refreshReviewQueue();
+        // Smart Polling: only refresh the active tab's specific endpoints
+        if (typeof window.refreshActiveTabData === 'function') {
+          await window.refreshActiveTabData(false);
         }
       } finally {
         pollInFlight = false;
@@ -2430,5 +2742,6 @@
       }
     }, 1000);
   </script>
+  <script src="/app.js"></script>
 </body>
 </html>

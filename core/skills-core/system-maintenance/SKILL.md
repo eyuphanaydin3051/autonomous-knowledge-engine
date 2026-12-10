@@ -1,6 +1,6 @@
 ---
 name: system-maintenance
-description: Otonom bilgi motorunun (`watcher.ps1`, `config-loader.ps1`, `power-manager.ps1`, Windows Görev Zamanlayıcı görevleri, `agy` CLI model zinciri ve canlı panel sunucusu) teşhis, bakım ve hata ayıklama becerisi.
+description: Otonom bilgi motorunun (`watcher.ps1`, `project_scheduler.py`, `config-loader.ps1`, `power-manager.ps1`, Windows Görev Zamanlayıcı görevleri, `agy` + Claude Code çift motorlu model zinciri, canlı panel ve Telegram botu) teşhis, bakım ve hata ayıklama becerisi.
 ---
 
 # Sistem Bakım ve Geliştirme Rehberi (`system-maintenance`)
@@ -26,6 +26,11 @@ Bu beceri, Autonomous Knowledge Engine (AKE) altyapısının sağlıklı çalı�
   - `oncelik-kuyrugu.json` (öncelik kuyruğu)
   - `triyaj-kayitlari.json` (AI triyajı tamamlanan dosyalar)
 - **Hibrit Yan-Önbellek Dizini:** `<MD_CACHE_DIR>\<Scope>\` (MarkItDown `.md` yan-önbellekleri)
+- **Proje Zamanlayıcı:** `<CORE_ROOT>\core\orchestrator\project_scheduler.py` (`ProjectLoop`, saatlik görev). Durum dosyaları: `<STATE_DIR>\proje-zamanlayici.log`, `<STATE_DIR>\proje-kota-takibi.json`.
+- **Claude Code Motoru:** `claude.exe` (`config.yaml → paths.claude_exe`). Oturum transkriptleri `~\.claude\projects\<proje>\<session_id>.jsonl`; kota bekleme kilidi `<STATE_DIR>\.claude-quota-pause.json`.
+- **Terminoloji Motoru:** `<CORE_ROOT>\core\orchestrator\terminology_verifier.py` + `<WORKSPACE_ROOT>\.agent\config\terminology-rules.json` (`skip_paren_words` profil anahtarı dahil).
+- **Wi-Fi Yeniden Bağlanma:** `<CORE_ROOT>\core\orchestrator\wifi-reconnect.ps1`.
+- **Panel API ve Ajan Devri:** `<CORE_ROOT>\core\dashboard\audit_api.py` (`POST /api/actions/dispatch-agent`), `server.py` (oturum geçmişi: agy `.db` + Claude `.jsonl`).
 
 ---
 
@@ -66,3 +71,19 @@ Get-Content "<STATE_DIR>\canli-hata.log"
 6. **MarkItDown Yan-Önbellek Güvenliği:** `.xlsx/.xlsm > 2 MB` dosyalar atlanır, zaman aşımı/boş PDF'ler sentinel dosyasıyla işaretlenir ve çıktılar çalışma ders klasörleri dışında `<MD_CACHE_DIR>` altında tutulur.
 7. **Sınav Paketi Hariç Tutma:** `Sinav_Paketleri` yolları, `*_Paket.tex` dosyaları ve `% [OTOMATIK_SINAV_PAKETI]` işaretli derleme çıktıları günlük denetim ve eksik markdown taramalarından hariç tutulur.
 8. **Görünür Masaüstü Doğrulaması:** Canlı panel sunucusu `GetThreadDesktop` / `GetUserObjectInformationW` ile `Default` masaüstünde çalışıp çalışmadığını doğrular; izole sandbox masaüstünde harici uygulama başlatmayı engeller.
+9. **Çift Motor Kota İzolasyonu:** `claude:<model>:<effort>` model önekli roller Claude Code'a, diğer tüm roller `agy`'ye gider. Claude rate/usage limiti `.claude-quota-pause.json` ile 20 dk bekletilir.
+10. **Gerçek Yüzdeli Proje Kotası:** `ProjectLoop` her çalıştırmadan önce ve sonra `claude -p "/usage"` (0 token) okur. Çıktıda **kullanılan** yüzde yazar (`N% used`), kalan değil. Git Bash'ten çağrılırsa `MSYS_NO_PATHCONV=1` gerekir.
+11. **Faz Durumu Sözleşmesi:** `fazlar[].durum` yalnızca `bekliyor` / `aktif` / `tamamlandi` alır. Zamanlayıcı `aktif` fazı "şu an çalışıyor" sayar ve başlatmaz. Faz bitiren ajan sıradaki fazı `bekliyor` yapmalıdır, `aktif` değil.
+12. **Bayat Kuyruk Kaydı:** `oncelik-kuyrugu.json` içinde sahibi olan süreç ölmüş bir `AgentDispatch` kaydı varsa zamanlayıcı o projeyi `kuyrukta_zaten_var` diye atlar; kayıt temizlenmelidir.
+13. **Panel Yeniden Başlatma Kuralı:** Bir ajan işi (`claude.exe -p`) sürerken panel sunucusu yeniden başlatılırsa işi bekleyen iş parçacığı ölür ve oturum `oturumlar.json`'a yazılmaz. Panel yalnızca çalışan iş yokken yeniden başlatılır.
+14. **Profil Verisi Çekirdekte Tutulmaz:** Ders kodları, ders→beceri eşlemeleri (`workspace.json → course_skill_rules`), kurum adları ve yerel yollar `core/` içine yazılmaz; ön-commit gizlilik kapısı (`scripts/privacy-scan.py`) bunları reddeder.
+
+---
+
+## 4. Belgeleme Kuralı (Zorunlu)
+
+Altyapıyı değiştiren her geliştirmede (yeni modül, mod, görev, API uç noktası, yapılandırma anahtarı) aynı iş içinde şunlar güncellenir:
+1. Çekirdek `README.md` (modül tablosu ve ilgili bölüm),
+2. Bu beceri (`system-maintenance/SKILL.md`, mimari ve korumalar),
+3. Profilin kişisel bakım becerisi (olay kaydı),
+4. Değişiklikler mantıklı parçalar halinde commit edilir; gizlilik kapısı atlanmaz (`--no-verify` kullanılmaz).

@@ -130,11 +130,24 @@ function Send-AkeNotification {
             return
         }
 
-        $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-        if (-not $pyCmd) {
-            $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue
+        $pyExe = ""
+        if ($Config -and $Config.PSObject.Properties["Paths"] -and $Config.Paths -and $Config.Paths.PSObject.Properties["PythonExe"] -and -not [string]::IsNullOrWhiteSpace([string]$Config.Paths.PythonExe)) {
+            $pyExe = [string]$Config.Paths.PythonExe
+        } elseif (Get-Command Resolve-AkePythonExecutable -ErrorAction SilentlyContinue) {
+            $pyExe = Resolve-AkePythonExecutable
+        } else {
+            foreach ($cmdName in @("python", "python3")) {
+                $cmds = @(Get-Command $cmdName -All -ErrorAction SilentlyContinue)
+                foreach ($c in $cmds) {
+                    if ($c -and $c.Source -and ($c.Source -notmatch "\\Microsoft\\WindowsApps\\python[^\\]*\.exe$")) {
+                        $pyExe = $c.Source
+                        break
+                    }
+                }
+                if (-not [string]::IsNullOrWhiteSpace($pyExe)) { break }
+            }
         }
-        if (-not $pyCmd) {
+        if ([string]::IsNullOrWhiteSpace($pyExe)) {
             return
         }
 
@@ -175,7 +188,7 @@ function Send-AkeNotification {
         try {
             $env:PYTHONUTF8 = "1"
             $env:PYTHONIOENCODING = "utf-8"
-            $null = & $pyCmd.Source @pyArgs 2>$null
+            $null = & $pyExe @pyArgs 2>$null
         } finally {
             if ($null -eq $prevUtf8) { Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue } else { $env:PYTHONUTF8 = $prevUtf8 }
             if ($null -eq $prevIoEnc) { Remove-Item Env:PYTHONIOENCODING -ErrorAction SilentlyContinue } else { $env:PYTHONIOENCODING = $prevIoEnc }

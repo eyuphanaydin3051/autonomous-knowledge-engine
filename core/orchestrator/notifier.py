@@ -215,6 +215,7 @@ def load_merged_env(
     candidates: List[Path] = [core_root / ".env"]
     if workspace_root is not None:
         candidates.append(workspace_root / ".env")
+        candidates.append(workspace_root / ".agent" / "config" / ".env")
     if config_path is not None:
         candidates.append(config_path.parent / ".env")
 
@@ -446,7 +447,19 @@ def dispatch_notification(
             return result
 
         target_url = f"{api_base}/bot{token}/sendMessage"
-        text_body = f"[{title}]\n{message}" if title else message
+        clean_msg = message
+        try:
+            tg_dir = str(CORE_ROOT / "core" / "integrations" / "telegram")
+            if tg_dir not in sys.path:
+                sys.path.insert(0, tg_dir)
+            import tg_formatter  # type: ignore
+
+            clean_msg = tg_formatter.format_for_telegram(message)
+        except Exception:
+            pass
+        text_body = f"[{title}]\n{clean_msg}" if title else clean_msg
+        if len(text_body) > 4000:
+            text_body = text_body[:3980] + "\n…(kısaltıldı)"
         payload = {"chat_id": chat_id, "text": text_body}
         body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json; charset=utf-8"
@@ -486,6 +499,72 @@ def dispatch_notification(
 
     _append_notification_log(state_dir, result)
     return result
+
+
+def send_telegram_document(
+    file_path: Union[str, Path],
+    *,
+    caption: str = "",
+    config_path: Optional[str] = None,
+    timeout: int = 90,
+) -> Dict[str, Any]:
+    """Send a local file (e.g. compiled PDF) directly to the authorized Telegram user via sendDocument."""
+    fp = Path(str(file_path)).resolve()
+    if not fp.is_file():
+        return {"ok": False, "error": f"File not found: {fp}"}
+    if fp.stat().st_size > 50 * 1024 * 1024:
+        return {"ok": False, "error": "File exceeds Telegram 50 MB limit"}
+
+    resolved_cfg_path = _resolve_config_path(config_path)
+    cfg = _load_yaml_file(resolved_cfg_path)
+    ws_root, _ = _resolve_workspace_and_state(cfg, resolved_cfg_path, None)
+    env_map = load_merged_env(resolved_cfg_path, ws_root, CORE_ROOT)
+
+    token = env_map.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = env_map.get("TELEGRAM_ALLOWED_USER_ID", "").strip()
+    if _is_missing_or_placeholder(token) or _is_missing_or_placeholder(chat_id):
+        return {"ok": False, "error": "missing_credentials"}
+
+    api_base = (env_map.get("AKE_TELEGRAM_API_BASE", "").strip() or "https://api.telegram.org").rstrip("/")
+    target_url = f"{api_base}/bot{token}/sendDocument"
+
+    import time as _time
+
+    boundary = f"----AKEBoundary{int(_time.time() * 1000)}"
+    parts: List[bytes] = []
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="chat_id"\r\n\r\n'
+        f"{chat_id}\r\n".encode("utf-8")
+    )
+    if caption:
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="caption"\r\n\r\n'
+            f"{caption[:950]}\r\n".encode("utf-8")
+        )
+    file_bytes = fp.read_bytes()
+    safe_name = fp.name.replace('"', "_")
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="document"; filename="{safe_name}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8")
+        + file_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body_bytes = b"".join(parts)
+
+    headers = {
+        "User-Agent": "AKE-Notifier/1.0",
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+    }
+    req = urllib.request.Request(target_url, data=body_bytes, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return {"ok": 200 <= resp.status < 300, "status_code": resp.status, "file": str(fp)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "file": str(fp)}
 
 
 def _add_common_arguments(
