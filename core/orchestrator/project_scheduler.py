@@ -68,8 +68,13 @@ def _log_line(state_dir: Path, msg: str) -> None:
         pass
 
 
-def _find_active_claude_print_processes() -> List[Dict[str, Any]]:
-    """Detect any running `claude.exe -p ...` worker (excludes desktop GUI / chrome-native-host / `/usage`)."""
+def _find_active_claude_print_processes() -> Optional[List[Dict[str, Any]]]:
+    """Detect any running `claude.exe -p ...` worker (excludes desktop GUI / chrome-native-host / `/usage`).
+
+    Fail-closed: returns None when the process query fails or times out (e.g. CPU
+    throttled on battery). Callers must treat None as "unknown" and not dispatch,
+    otherwise a live job's queue entry is pruned and the phase is started twice.
+    """
     if os.name != "nt":
         return []
     ps_cmd = (
@@ -84,9 +89,11 @@ def _find_active_claude_print_processes() -> List[Dict[str, Any]]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=45,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        if proc.returncode != 0:
+            return None
         raw = (proc.stdout or "").strip()
         if not raw:
             return []
@@ -96,8 +103,8 @@ def _find_active_claude_print_processes() -> List[Dict[str, Any]]:
         if isinstance(parsed, list):
             return [x for x in parsed if isinstance(x, dict)]
     except Exception:
-        pass
-    return []
+        return None
+    return None
 
 
 def _get_live_claude_usage(state_dir: Path, claude_exe_cfg: str = "auto") -> Dict[str, Any]:
@@ -393,6 +400,9 @@ def run_project_loop(
 
     # Gate 1: Any active `claude.exe -p` process?
     active_procs = _find_active_claude_print_processes()
+    if active_procs is None:
+        _log_line(state_dir, "[SUREC_TESPITI_BASARISIZ] claude.exe sureci sorgulanamadi (zaman asimi/hata); guvenli tarafta kalinip yeni proje baslatilmadi, kuyruk temizlenmedi.")
+        return {"ok": True, "action": "skipped_unknown_procs"}
     if active_procs:
         pids = [p.get("ProcessId") for p in active_procs]
         _log_line(state_dir, f"[MESGUL] Aktif claude.exe -p sureci calisiyor (PID={pids}); yeni proje baslatilmadi.")
