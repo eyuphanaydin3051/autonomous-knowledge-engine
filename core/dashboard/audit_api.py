@@ -2228,7 +2228,14 @@ def dispatch_agent_job(
     )
     skill_line = f"İlgili beceri/kılavuz: {skill}\n" if skill else ""
     skill_guidance = ""
-    if _is_homework_context(skill, user_prompt, validated_targets) or any(
+    if project_file is not None:
+        skill_guidance = (
+            f"- Bu bir PROJE işidir (ödev değil). Önce {project_file} ve aynı klasördeki README.md / "
+            "önceki faz dokümanlarını oku; `proje_kisitlari.json` içindeki ders materyali sadakati ve kota/sınır kurallarına uy.\n"
+            "- Bitirdiğinde ilgili fazın `durum` alanını `tamamlandi` yap; yarıda kalırsa `kaldigi_yer` alanına "
+            "biten ve kalan işleri yaz ve `aktif=true` yap. İş sürerken ara kayıtta `aktif=true` yazma; zamanlayıcı onu yeniden başlatma sinyali sayar.\n"
+        )
+    elif _is_homework_context(skill, user_prompt, validated_targets) or any(
         k in (skill or "").lower() for k in ("latex", "soru-cozucu")
     ):
         skill_guidance = (

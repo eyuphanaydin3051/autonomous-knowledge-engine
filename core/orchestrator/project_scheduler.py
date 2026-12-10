@@ -236,6 +236,16 @@ def _select_candidate_phase(
         ]
         if prior_incomplete:
             return None, f"onceki_faz_bitmedi:{prior_incomplete}"
+        if durum in ("devam_ediyor", "yarida_kaldi", "yarim"):
+            # Interrupted phase left without `kaldigi_yer.aktif` (Gate 1 already confirmed no
+            # live claude job): continue it from the recorded note instead of stalling forever.
+            same_phase = kaldigi.get("faz_no") is not None and int(kaldigi.get("faz_no")) == int(f.get("faz_no") or 0)
+            return {
+                "mode": "resume",
+                "phase": f,
+                "session_id": (str(kaldigi.get("claude_session_id") or "").strip() or None) if same_phase else None,
+                "resume_note": str(kaldigi.get("siradaki_alt_gorev") or "").strip() if same_phase else "",
+            }, ""
         if durum not in ("bekliyor", "aktif"):
             return None, f"faz_{f.get('faz_no')}_durum_{durum}"
 

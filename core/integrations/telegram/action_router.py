@@ -4770,10 +4770,22 @@ def _build_agent_dispatch_card(
         else:
             course = ""
 
-    # Infer skill
+    # Infer skill. The follow-up card appends "(bu sohbetteki çözümü kullan)"; its "çöz" must not
+    # turn every approved task into homework, so keyword checks run on the text without it.
+    low = low.replace("(bu sohbetteki çözümü kullan)", "").strip()
     has_pdf_kw = any(k in low for k in ("latex", "pdflatex", "pdf olarak", "pdf oluştur", "pdf olustur", "pdf üret", "pdf uret", "pdf at", "pdf gönder", "pdf gonder", "pdf iste"))
     has_hw_kw = any(k in low for k in ("ödev", "odev", "soru", "hw", "homework", "problem", "çöz", "coz"))
-    if has_pdf_kw and has_hw_kw:
+    project_file_rel = ""
+    if course and workspace_root is not None:
+        _pf = Path(workspace_root) / course / "04_Proje" / "proje_kisitlari.json"
+        _proj_ctx = f"{low}\n{str(last_reply_ctx or '').lower()}"
+        if _pf.is_file() and re.search(r"\bfaz\s*\d|04_proje|proje_kisitlari|\bproje", _proj_ctx):
+            project_file_rel = f"{course}/04_Proje/proje_kisitlari.json"
+    if project_file_rel:
+        # Project phase work: route as a project job so the dashboard applies the progress
+        # watchdog, hard cap and kaldigi_yer checkpoint instead of the 900 s homework limit.
+        skill = f"{course.lower()}-proje"
+    elif has_pdf_kw and has_hw_kw:
         skill = "soru-cozucu + latex-asistan-v2"
     elif has_pdf_kw:
         skill = "latex-asistan-v2"
@@ -4797,6 +4809,8 @@ def _build_agent_dispatch_card(
     last_media_ctx = [p for p in (mem.get("last_media_files") or []) if p and Path(str(p)).is_file()]
 
     target_files: List[str] = []
+    if project_file_rel:
+        target_files.append(project_file_rel)
     if claimed_inbox and claimed_inbox.get("relPath"):
         target_files.append(claimed_inbox["relPath"])
     if refers_to_chat and last_media_ctx:
@@ -4806,6 +4820,8 @@ def _build_agent_dispatch_card(
     if not (refers_to_chat and last_reply_ctx):
         for h in hits:
             rp = str(h.get("relPath") or h.get("path") or "").strip()
+            if project_file_rel and "/04_proje/" not in rp.replace("\\", "/").lower():
+                continue
             if rp and rp not in target_files:
                 target_files.append(rp)
     if not target_files and mem.get("last_files") and (not explicit_course or explicit_course == last_course):
