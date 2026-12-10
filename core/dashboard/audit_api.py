@@ -1577,6 +1577,68 @@ def _run_post_pdf_audit_stage(
     }
 
 
+DEFAULT_PROJECT_JOB_TIMEOUT_SEC = 5400  # project phases: 90 min (homework jobs keep 900 s)
+
+
+def _recover_claude_session_id(started_ts: float, task_prompt: str) -> Optional[str]:
+    """Find the Claude Code session of a killed `claude -p` job from its `.jsonl` transcript.
+
+    `--output-format json` prints `session_id` only at the very end, so a job killed by a
+    timeout loses it. The transcript is written live under ~/.claude/projects/<proj>/<id>.jsonl;
+    match the file whose first user message starts with this job's prompt.
+    """
+    base = Path.home() / ".claude" / "projects"
+    if not base.is_dir():
+        return None
+    head = re.sub(r"\s+", " ", str(task_prompt or "")).strip()[:120]
+    if not head:
+        return None
+    cands: List[Tuple[float, Path]] = []
+    for p in base.glob("*/*.jsonl"):
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            continue
+        if mt >= started_ts - 5:
+            cands.append((mt, p))
+    for _mt, p in sorted(cands, reverse=True):
+        try:
+            with p.open("r", encoding="utf-8", errors="replace") as fh:
+                for _i, line in zip(range(40), fh):
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("type") != "user":
+                        continue
+                    content = (rec.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        content = " ".join(
+                            str(b.get("text") or "") for b in content if isinstance(b, dict)
+                        )
+                    text = re.sub(r"\s+", " ", str(content or "")).strip()
+                    if text.startswith(head):
+                        return p.stem
+                    break
+        except OSError:
+            continue
+    return None
+
+
+def _running_phase_no(pdata: Dict[str, Any]) -> Optional[int]:
+    """The phase a dispatched job works on: the first phase that is not `tamamlandi`."""
+    fazlar = pdata.get("fazlar")
+    if not isinstance(fazlar, list):
+        return None
+    for f in sorted((x for x in fazlar if isinstance(x, dict)), key=lambda x: int(x.get("faz_no") or 0)):
+        if str(f.get("durum") or "").strip().lower() != "tamamlandi":
+            try:
+                return int(f.get("faz_no"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 def _save_project_checkpoint(
     *,
     project_file: Optional[Path],
@@ -1623,9 +1685,14 @@ def _save_project_checkpoint(
     kaldigi["aktif"] = True
     if conv_id:
         kaldigi["claude_session_id"] = conv_id
-    if not kaldigi.get("faz_no") and pdata.get("aktif_faz_no"):
+    running_no = _running_phase_no(pdata)
+    if running_no is not None:
+        # Always the phase that was running now; a stale faz_no from an earlier phase would
+        # make ProjectLoop skip the resume and restart the phase from scratch every hour.
+        kaldigi["faz_no"] = running_no
+    elif not kaldigi.get("faz_no") and pdata.get("aktif_faz_no"):
         kaldigi["faz_no"] = pdata.get("aktif_faz_no")
-    why = "5 saatlik Claude limiti doldu" if is_rate_limit else ("Zaman asimi (15 dk)" if timed_out else "Oturum yarida kesildi")
+    why = "5 saatlik Claude limiti doldu" if is_rate_limit else ("Zaman asimi" if timed_out else "Oturum yarida kesildi")
     kaldigi["acik_notlar"] = f"{why}; limit/kuyruk acilinca ODTU_Proje_Zamanlayici claude --resume ile otomatik devam edecek."
     kaldigi["kayit_zamani"] = now_dt.isoformat()
     pdata["kaldigi_yer"] = kaldigi
@@ -1656,14 +1723,23 @@ def _run_dispatched_agent_worker(
     agy_exe_cfg = str(paths_cfg.get("agy_exe") or "auto").strip() or "auto"
     claude_exe_cfg = str(paths_cfg.get("claude_exe") or "auto").strip() or "auto"
 
-    # Stage 1: Dedicated generous timeout budget (900s = 15 min) for solution + MATLAB + LaTeX + PDF
+    # Stage 1: timeout budget. Homework/notes: 900 s (solution + MATLAB + LaTeX + PDF).
+    # Project phases (proje_kisitlari.json target): scheduler.project_job_timeout_sec (default 90 min).
+    sched_cfg = cfg.get("scheduler") if isinstance(cfg.get("scheduler"), dict) else {}
+    if project_file is not None:
+        try:
+            stage1_timeout = int(sched_cfg.get("project_job_timeout_sec") or DEFAULT_PROJECT_JOB_TIMEOUT_SEC)
+        except (TypeError, ValueError):
+            stage1_timeout = DEFAULT_PROJECT_JOB_TIMEOUT_SEC
+    else:
+        stage1_timeout = 900
     run_res = action_router._run_light_model_chain(
         prompt=task_prompt,
         models=model_chain,
         conversation_id=resume_conv_id,
         agy_exe_cfg=agy_exe_cfg,
         claude_exe_cfg=claude_exe_cfg,
-        timeout=900,
+        timeout=stage1_timeout,
         cwd=root_dir,
         allow_tools=True,
         stop_on_timeout=True,
@@ -1676,6 +1752,8 @@ def _run_dispatched_agent_worker(
     is_rate_limit = bool(run_res.get("is_rate_limit"))
     hit_timeout = bool(run_res.get("timed_out"))
     err_detail = str(run_res.get("stderr") or "").strip()
+    if not conv_id and used_model.lower().startswith("claude:") and not ok:
+        conv_id = _recover_claude_session_id(started, task_prompt)
 
     checkpoint_saved = False
     if used_model.lower().startswith("claude:") or project_file is not None:
