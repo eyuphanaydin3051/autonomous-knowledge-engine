@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, time as dt_time
@@ -26,6 +28,9 @@ CORE_ROOT = Path(__file__).resolve().parent.parent.parent
 SUPPORTED_PROVIDERS = ("telegram", "discord", "ntfy")
 MAX_LOG_LINES = 500
 DEFAULT_HTTP_TIMEOUT_SEC = 10
+# Retry policy for transient delivery failures (HTTP 429 / 5xx / network).
+HTTP_MAX_ATTEMPTS = 3
+HTTP_MAX_RETRY_AFTER_SEC = 60
 _PLACEHOLDER_EXACT = frozenset({"", "NONE", "NULL", "PLACEHOLDER", "CHANGEME", "CHANGE_ME", "TODO"})
 
 
@@ -325,31 +330,81 @@ def _append_notification_log(state_dir: Path, entry: Dict[str, Any]) -> None:
         pass
 
 
+def _retry_after_seconds(err_body: str) -> Optional[float]:
+    """Return Telegram's `parameters.retry_after` (seconds) from an error body, if present."""
+    try:
+        data = json.loads(err_body)
+        val = (data.get("parameters") or {}).get("retry_after")
+        if val is not None:
+            return float(val)
+    except Exception:
+        pass
+    return None
+
+
+def _retry_delay(attempt: int, status_code: Optional[int], err_body: str) -> Optional[float]:
+    """Delay before the next attempt, or None when the failure is not transient."""
+    if attempt >= HTTP_MAX_ATTEMPTS:
+        return None
+    jitter = random.uniform(0.0, 1.0)
+    if status_code == 429:
+        ra = _retry_after_seconds(err_body)
+        base = ra if ra is not None else 2.0 * attempt
+        if base > HTTP_MAX_RETRY_AFTER_SEC:
+            return None
+        return base + jitter
+    if status_code is None or status_code >= 500:
+        return 2.0 * attempt + jitter
+    return None
+
+
+def _urlopen_with_retry(
+    url: str,
+    body_bytes: bytes,
+    headers: Dict[str, str],
+    timeout: int,
+) -> Tuple[bool, Optional[int], Optional[str], int]:
+    """POST with bounded retries. Returns (ok, status_code, error_detail, attempts)."""
+    attempt = 0
+    while True:
+        attempt += 1
+        req = urllib.request.Request(url=url, data=body_bytes, headers=headers, method="POST")
+        status_code: Optional[int] = None
+        err_body = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status_code = getattr(resp, "status", None)
+                if status_code is None:
+                    status_code = resp.getcode()
+                ok = 200 <= int(status_code) < 300
+                if ok:
+                    return True, int(status_code), None, attempt
+                detail = f"HTTP {status_code}"
+        except urllib.error.HTTPError as exc:
+            status_code = int(exc.code)
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            detail = f"HTTP {exc.code}: {exc.reason}"
+            if err_body:
+                detail = f"{detail} ({err_body[:200]})"
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            detail = str(exc)
+        delay = _retry_delay(attempt, status_code, err_body)
+        if delay is None:
+            return False, status_code, detail, attempt
+        time.sleep(delay)
+
+
 def _post_http(
     url: str,
     body_bytes: bytes,
     headers: Dict[str, str],
     timeout: int = DEFAULT_HTTP_TIMEOUT_SEC,
 ) -> Tuple[bool, Optional[int], Optional[str]]:
-    req = urllib.request.Request(url=url, data=body_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status_code = getattr(resp, "status", None)
-            if status_code is None:
-                status_code = resp.getcode()
-            return 200 <= int(status_code) < 300, int(status_code), None
-    except urllib.error.HTTPError as exc:
-        err_body = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace").strip()
-        except Exception:
-            pass
-        detail = f"HTTP {exc.code}: {exc.reason}"
-        if err_body:
-            detail = f"{detail} ({err_body[:200]})"
-        return False, int(exc.code), detail
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return False, None, str(exc)
+    ok, status_code, detail, _attempts = _urlopen_with_retry(url, body_bytes, headers, timeout)
+    return ok, status_code, detail
 
 
 def dispatch_notification(
@@ -559,12 +614,13 @@ def send_telegram_document(
         "User-Agent": "AKE-Notifier/1.0",
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     }
-    req = urllib.request.Request(target_url, data=body_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return {"ok": 200 <= resp.status < 300, "status_code": resp.status, "file": str(fp)}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc), "file": str(fp)}
+    ok, status_code, detail, attempts = _urlopen_with_retry(target_url, body_bytes, headers, timeout)
+    result: Dict[str, Any] = {"ok": ok, "status_code": status_code, "file": str(fp)}
+    if attempts > 1:
+        result["attempts"] = attempts
+    if not ok:
+        result["error"] = detail or "send_failed"
+    return result
 
 
 def _add_common_arguments(

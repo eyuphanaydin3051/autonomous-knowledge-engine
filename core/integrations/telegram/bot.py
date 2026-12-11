@@ -876,6 +876,29 @@ def _acquire_bot_lock(state_dir: Path) -> Optional[Path]:
     return lock_path
 
 
+_BOT_TOKEN_RE = re.compile(r"bot\d{6,}:[A-Za-z0-9_-]{20,}")
+
+
+class _TokenRedactFilter(logging.Filter):
+    """Mask Telegram bot tokens (httpx logs full request URLs) before they reach any log sink."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        if "bot" in msg and _BOT_TOKEN_RE.search(msg):
+            record.msg = _BOT_TOKEN_RE.sub("bot<REDACTED>", msg)
+            record.args = None
+        return True
+
+
+def _install_token_redaction() -> None:
+    for h in logging.getLogger().handlers:
+        if not any(isinstance(f, _TokenRedactFilter) for f in h.filters):
+            h.addFilter(_TokenRedactFilter())
+
+
 def _attach_file_logger(state_dir: Path) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     log_path = state_dir / "telegram-bot.log"
@@ -887,6 +910,7 @@ def _attach_file_logger(state_dir: Path) -> None:
     fh.setLevel(logging.INFO)
     fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
     root_logger.addHandler(fh)
+    _install_token_redaction()
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -894,6 +918,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    _install_token_redaction()
     parser = build_parser()
     args = parser.parse_args(argv)
 
