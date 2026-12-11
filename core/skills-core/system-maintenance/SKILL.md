@@ -26,7 +26,7 @@ Bu beceri, Autonomous Knowledge Engine (AKE) altyapısının sağlıklı çalı�
   - `oncelik-kuyrugu.json` (öncelik kuyruğu)
   - `triyaj-kayitlari.json` (AI triyajı tamamlanan dosyalar)
 - **Hibrit Yan-Önbellek Dizini:** `<MD_CACHE_DIR>\<Scope>\` (MarkItDown `.md` yan-önbellekleri)
-- **Proje Zamanlayıcı:** `<CORE_ROOT>\core\orchestrator\project_scheduler.py` (`ProjectLoop`, saatlik görev). Durum dosyaları: `<STATE_DIR>\proje-zamanlayici.log`, `<STATE_DIR>\proje-kota-takibi.json`.
+- **Proje Zamanlayıcı:** `<CORE_ROOT>\core\orchestrator\project_scheduler.py` (`ProjectLoop`, saatlik görev). Durum dosyaları: `<STATE_DIR>\proje-zamanlayici.log`, `<STATE_DIR>\proje-kota-takibi.json`, `<STATE_DIR>\proje-sira.json` (round-robin: bir projede bir faz başlatılınca sıradaki tarama bir sonraki projeden başlar; projeler fazları dönüşümlü işler).
 - **Claude Code Motoru:** `claude.exe` (`config.yaml → paths.claude_exe`). Oturum transkriptleri `~\.claude\projects\<proje>\<session_id>.jsonl`; kota bekleme kilidi `<STATE_DIR>\.claude-quota-pause.json`.
 - **Terminoloji Motoru:** `<CORE_ROOT>\core\orchestrator\terminology_verifier.py` + `<WORKSPACE_ROOT>\.agent\config\terminology-rules.json` (`skip_paren_words` profil anahtarı dahil).
 - **Wi-Fi Yeniden Bağlanma:** `<CORE_ROOT>\core\orchestrator\wifi-reconnect.ps1`.

@@ -6,7 +6,9 @@ checks live Claude Code `/usage` percentages (`Current session: N% used` and
 duplicate queue item is active, enforces strict phase prerequisite ordering
 (all prior phases must be `tamamlandi`), tracks per-project weekly % deltas
 with rounding tolerance, and dispatches ready phases via the Dashboard FastLane
-API (or local `audit_api.dispatch_agent_job` fallback).
+API (or local `audit_api.dispatch_agent_job` fallback). Projects are served
+round-robin: after one phase is dispatched for a project, the next scan starts
+with the following project (state: `proje-sira.json`).
 """
 
 from __future__ import annotations
@@ -55,6 +57,38 @@ def _write_json(path: Path, data: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(str(tmp), str(path))
+
+
+ROTATION_FILE_NAME = "proje-sira.json"
+
+
+def _rotate_project_files(state_dir: Path, proj_files: List[Path]) -> List[Path]:
+    """Round-robin order: one phase per project, then move on to the next project.
+
+    The course that received the most recent dispatch is moved to the end of the
+    scan order, so a project that just ran a phase yields to the others first.
+    """
+    rot = _read_json(state_dir / ROTATION_FILE_NAME, {})
+    last = str(rot.get("son_baslatilan_ders") or "").strip() if isinstance(rot, dict) else ""
+    if not last:
+        return proj_files
+    names = [pf.parent.parent.name for pf in proj_files]
+    if last not in names:
+        return proj_files
+    i = names.index(last)
+    return proj_files[i + 1:] + proj_files[: i + 1]
+
+
+def _record_rotation(state_dir: Path, course: str, faz_no: Any) -> None:
+    _write_json(
+        state_dir / ROTATION_FILE_NAME,
+        {
+            "son_baslatilan_ders": course,
+            "son_faz_no": faz_no,
+            "zaman": datetime.now().isoformat(),
+            "aciklama": "ProjectLoop round-robin: bir projede bir faz baslatildiktan sonra siradaki projeye gecilir.",
+        },
+    )
 
 
 def _log_line(state_dir: Path, msg: str) -> None:
@@ -455,7 +489,7 @@ def run_project_loop(
 
     # Gate 3: Scan all `*/04_Proje/proje_kisitlari.json`
     today = date.today()
-    proj_files = sorted(root_dir.glob("*/04_Proje/proje_kisitlari.json"))
+    proj_files = _rotate_project_files(state_dir, sorted(root_dir.glob("*/04_Proje/proje_kisitlari.json")))
     decisions: List[Dict[str, Any]] = []
 
     for pf in proj_files:
@@ -521,6 +555,7 @@ def run_project_loop(
                 "started_at": datetime.now().isoformat(),
             }
             _write_json(tracker_path, tracker)
+            _record_rotation(state_dir, pf.parent.parent.name, phase.get("faz_no"))
             _log_line(state_dir, f"[BASLATILDI] {course} Faz {phase.get('faz_no')} ({cand['mode']}) -> {detail}")
             try:
                 notifier.dispatch_notification(
