@@ -3733,6 +3733,33 @@ finally {
             Update-LiveRunState -State $finalState -Step $script:CurTotal -TotalSteps $script:CurTotal -Percent 100 -StageTitle $finalTitle -StageDetail "" -Summary $script:LiveSummary -EventLine "Tur tamamlandı"
             Write-Log "[TUR_TAMAMLANDI] Mod: $Mode | Sure: $([Math]::Round($script:LiveRunStopwatch.Elapsed.TotalSeconds, 1)) sn | Ozet: $script:LiveSummary"
         }
+        # Error visibility: the script runs with ErrorActionPreference=SilentlyContinue, which hides
+        # non-terminating errors. Record a deduplicated summary of $Error per run (read-only, no flow change).
+        try {
+            $errItems = @($Error | Select-Object -First 500)
+            if ($errItems.Count -gt 0) {
+                $errLog = Join-Path $ScriptDir "izleyici-hatalar.log"
+                $groups = $errItems | ForEach-Object {
+                    $pos = ""
+                    if ($_.InvocationInfo -and $_.InvocationInfo.ScriptLineNumber) {
+                        $pos = "{0}:{1}" -f (Split-Path -Leaf ([string]$_.InvocationInfo.ScriptName)), $_.InvocationInfo.ScriptLineNumber
+                    }
+                    $m = ([string]$_.ToString()) -replace "\s+", " "
+                    if ($m.Length -gt 220) { $m = $m.Substring(0, 220) + "..." }
+                    "$pos | $m"
+                } | Group-Object | Sort-Object Count -Descending | Select-Object -First 15
+                $lines = New-Object System.Collections.Generic.List[string]
+                $lines.Add(("[{0}] Mod: {1} | Toplam gizli hata: {2} | Farkli: {3}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Mode, $errItems.Count, @($groups).Count))
+                foreach ($g in $groups) { $lines.Add(("    x{0}  {1}" -f $g.Count, $g.Name)) }
+                $enc = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::AppendAllText($errLog, (($lines -join "`r`n") + "`r`n"), $enc)
+                $efi = Get-Item -LiteralPath $errLog -ErrorAction SilentlyContinue
+                if ($efi -and $efi.Length -gt 2MB) {
+                    $tail = Get-Content -LiteralPath $errLog -Tail 3000 -Encoding UTF8
+                    [System.IO.File]::WriteAllLines($errLog, [string[]]$tail, $enc)
+                }
+            }
+        } catch { }
     }
 }
 }
