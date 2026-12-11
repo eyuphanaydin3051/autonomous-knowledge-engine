@@ -44,6 +44,7 @@ autonomous-knowledge-engine/
 | `core/orchestrator/project_scheduler.py` | Hourly project-phase scheduler (`ProjectLoop`) with a real Claude `/usage` quota gate |
 | `core/orchestrator/terminology_verifier.py` | 0-token terminology scan/apply engine (`scan`, `apply`, `status`, `verify-plan`, `verify-apply`) |
 | `core/orchestrator/wifi-reconnect.ps1` | Silent Wi-Fi reconnect to saved profiles (strongest signal first) |
+| `core/orchestrator/health-watchdog.ps1` | 5-minute health watchdog: compares real scheduled tasks with the profile's expected-task registry, alerts once per failed critical run, restarts a dead Telegram bot through its task (max 3/hour), reports (never kills) a silent bot. `-Mode Report` for manual diagnosis |
 | `core/dashboard/server.py` + `audit_api.py` | Panel API: status, sessions (agy `.db` and Claude `.jsonl` transcripts), audit registry, `POST /api/actions/dispatch-agent` |
 | `core/dashboard/index.html` + `app.js` + `styles.css` | 6-tab panel UI with source/engine badges in session history |
 | `core/integrations/telegram/*` | Bot, intent router, dev sessions, formatter |
