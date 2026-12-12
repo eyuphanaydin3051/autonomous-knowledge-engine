@@ -9,6 +9,27 @@ param(
     [switch]$QuietWhenOnline
 )
 
+function Add-SharedText([string]$Path, [string]$Text) {
+    # Append without blocking (or being blocked by) readers such as `tail -F` or Get-Content -Wait:
+    # Add-Content needs exclusive write sharing and fails while a reader holds the file open.
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $enc.GetBytes($Text + [Environment]::NewLine)
+    for ($try = 1; $try -le 5; $try++) {
+        $fs = $null
+        try {
+            $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+            $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, $share)
+            $fs.Write($bytes, 0, $bytes.Length)
+            return $true
+        } catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds (40 * $try)
+        } finally {
+            if ($fs) { $fs.Dispose() }
+        }
+    }
+    return $false
+}
+
 function Test-AkeInternetConnection {
     foreach ($ip in @("1.1.1.1", "8.8.8.8")) {
         $client = $null
@@ -127,7 +148,7 @@ function Ensure-AkeWifiConnected {
         if ($LogFile) {
             try {
                 $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-                Add-Content -Path $LogFile -Value "[$ts] [WifiOtoBaglan] $Msg" -Encoding UTF8 -ErrorAction SilentlyContinue
+                [void](Add-SharedText $LogFile "[$ts] [WifiOtoBaglan] $Msg")
             } catch { }
         }
     }

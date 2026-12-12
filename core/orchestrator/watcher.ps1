@@ -58,6 +58,7 @@ $SessionsFile      = Join-Path $ScriptDir "oturumlar.json"
 $TriageLogFile     = Join-Path $ScriptDir "triyaj-kayitlari.json"
 $GeminiPauseFile   = Join-Path $ScriptDir ".gemini-quota-pause.json"
 $ClaudePauseFile   = Join-Path $ScriptDir ".claude-quota-pause.json"
+$Agy3pPauseFile    = Join-Path $ScriptDir ".agy-3p-quota-pause.json"
 $AuditRetryFile    = Join-Path $ScriptDir "tekrar-denetim-kuyrugu.json"
 $AuditRegistryFile   = Join-Path $ScriptDir "audit-registry.json"
 $LiveStateFile       = Join-Path $ScriptDir "canli-durum.json"
@@ -157,12 +158,33 @@ $SkillLatexPath   = Resolve-AkeSkillPath -Config $Cfg -SkillName "latex-formatte
 
 $AutoExamPackMarker = "% [OTOMATIK_SINAV_PAKETI]"
 
+function Add-SharedText([string]$Path, [string]$Text) {
+    # Append without blocking (or being blocked by) readers such as `tail -F` or Get-Content -Wait:
+    # Add-Content needs exclusive write sharing and fails while a reader holds the file open.
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $enc.GetBytes($Text + [Environment]::NewLine)
+    for ($try = 1; $try -le 5; $try++) {
+        $fs = $null
+        try {
+            $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+            $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, $share)
+            $fs.Write($bytes, 0, $bytes.Length)
+            return $true
+        } catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds (40 * $try)
+        } finally {
+            if ($fs) { $fs.Dispose() }
+        }
+    }
+    return $false
+}
+
 function Write-Log([string]$Msg) {
     if ((Test-Path -LiteralPath $LogFile) -and ((Get-Item -LiteralPath $LogFile).Length -gt 5242880)) {
-        Move-Item -Path $LogFile -Destination (Join-Path $ScriptDir "izleyici.log.old") -Force
+        try { Move-Item -Path $LogFile -Destination (Join-Path $ScriptDir "izleyici.log.old") -Force -ErrorAction Stop } catch { }
     }
     $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    Add-Content -Path $LogFile -Value "[$ts] [$Mode $Course] $Msg" -Encoding UTF8
+    [void](Add-SharedText $LogFile "[$ts] [$Mode $Course] $Msg")
 }
 
 function Update-LiveRunState(
@@ -713,7 +735,7 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
             if (($elSec - $lastBeatLogSec) -ge 15) {
                 $lastBeatLogSec = $elSec
                 $hbTs = Get-Date -Format "HH:mm:ss"
-                Add-Content -Path $LiveLogFile -Value "[$hbTs] [CANLI] Model calisiyor ($Model) | Gecen sure: ${elSec} sn | Hedef: $TargetDesc" -Encoding UTF8
+                [void](Add-SharedText $LiveLogFile "[$hbTs] [CANLI] Model calisiyor ($Model) | Gecen sure: ${elSec} sn | Hedef: $TargetDesc")
             }
             if ($elMs -ge $maxMs) { break }
         }
@@ -764,14 +786,14 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
                         if ($j.result) { Set-Content -Path $errLogFile -Value ([string]$j.result) -Encoding UTF8 }
                     }
 
-                    if ($j.response) { Add-Content -Path $LiveLogFile -Value $j.response -Encoding UTF8 }
-                    elseif ($j.result) { Add-Content -Path $LiveLogFile -Value $j.result -Encoding UTF8 }
-                    else { Add-Content -Path $LiveLogFile -Value $rawOut -Encoding UTF8 }
+                    if ($j.response) { [void](Add-SharedText $LiveLogFile ([string]$j.response)) }
+                    elseif ($j.result) { [void](Add-SharedText $LiveLogFile ([string]$j.result)) }
+                    else { [void](Add-SharedText $LiveLogFile ([string]$rawOut)) }
                 } catch {
-                    Add-Content -Path $LiveLogFile -Value $rawOut -Encoding UTF8
+                    [void](Add-SharedText $LiveLogFile ([string]$rawOut))
                 }
             } else {
-                Add-Content -Path $LiveLogFile -Value $rawOut -Encoding UTF8
+                [void](Add-SharedText $LiveLogFile ([string]$rawOut))
             }
         }
         if ($convId) {
@@ -1174,6 +1196,92 @@ function Set-GeminiQuotaPauseFromLog {
     Write-Log ("[GEMINI_ORTAK_KOTA_BEKLEME] Gemini ortak kotasi doldu ($errCode, step=$backoffStep); " + $pauseUntil.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar yedek modeller kullanilacak.")
 }
 
+# --- agy third-party (Claude/GPT inside agy) quota pause -------------------------------------
+# agy's "Claude and GPT models" bucket is separate from Gemini. When it is empty every agy
+# claude-*/gpt-* fallback fails in seconds, so skip them until the reset agy reports.
+function Test-IsAgyThirdPartyModel($Spec) {
+    return (($Spec.Provider -eq "agy") -and ($Spec.Model -notlike "gemini-*"))
+}
+
+function Test-Agy3pQuotaPaused {
+    if (-not (Test-Path -LiteralPath $Agy3pPauseFile)) { return $false }
+    try {
+        $d = Get-Content -LiteralPath $Agy3pPauseFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($d.retry_after -and ((Get-Date) -lt [datetime]::Parse([string]$d.retry_after))) { return $true }
+    } catch { }
+    Remove-Item -LiteralPath $Agy3pPauseFile -Force -ErrorAction SilentlyContinue
+    return $false
+}
+
+function Set-Agy3pQuotaPauseFromLog {
+    $errLog = Join-Path $ScriptDir "canli-hata.log"
+    if (-not (Test-Path -LiteralPath $errLog)) { return }
+    $raw = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8
+    if ($raw -notmatch "(?i)Third-party quota reached") { return }
+    $delaySec = 3600
+    if ($raw -match "Resets in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?") {
+        $h = if ($matches[1]) { [int]$matches[1] } else { 0 }
+        $m = if ($matches[2]) { [int]$matches[2] } else { 0 }
+        $sec = if ($matches[3]) { [int]$matches[3] } else { 0 }
+        $t = ($h * 3600) + ($m * 60) + $sec
+        if ($t -gt 0) { $delaySec = $t + 60 }
+    }
+    $until = (Get-Date).AddSeconds($delaySec)
+    [PSCustomObject]@{ paused_at = (Get-Date).ToString("o"); retry_after = $until.ToString("o"); reason = "AGY_THIRD_PARTY_QUOTA" } |
+        ConvertTo-Json -Depth 3 | Set-Content -Path $Agy3pPauseFile -Encoding UTF8
+    Write-Log ("[AGY_3P_KOTA_BEKLEME] agy Claude/GPT kotasi doldu; " + $until.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar agy claude-*/gpt-* modelleri atlanacak.")
+}
+
+# --- Claude Code backup gate (same rules as the Python router) --------------------------------
+# A `claude:` model after agy models in a chain is a BACKUP: it runs only when real /usage leaves
+# the project floors free and the backup's own booked share is under its cap
+# (config models.claude_backup). Night chains get no Claude backup.
+function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
+    if ($Mode -in @("NightPipeline", "DailyAudit")) {
+        Write-Log "[CLAUDE_YEDEK_GECE_YOK] Gece hattinda Claude Code yedegi kullanilmaz ($Model) -> Hedef: $TargetDesc"
+        return $null
+    }
+    $gatePy = Join-Path $PSScriptRoot "claude_backup_gate.py"
+    $pyExe = Resolve-AkePythonExecutable
+    if ((-not $pyExe) -or (-not (Test-Path -LiteralPath $gatePy))) {
+        Write-Log "[CLAUDE_YEDEK_ENGELLENDI] Kapi calistirilamadi (python/claude_backup_gate.py yok) -> $Model"
+        return $null
+    }
+    $ctxFile = Join-Path $ScriptDir (".claude-yedek-ctx-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".json")
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $raw = & $pyExe $gatePy check --config "$($Cfg.ConfigPath)" --ctx-out "$ctxFile" 2>$null
+        $res = ($raw -join "`n") | ConvertFrom-Json
+    } catch {
+        $res = $null
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($res -and ($res.allowed -eq $true)) {
+        Write-Log "[CLAUDE_YEDEK_IZIN] $Model agy yedegi olarak calisacak ($($res.reason)) -> Hedef: $TargetDesc"
+        return $ctxFile
+    }
+    $why = if ($res) { [string]$res.reason } else { "kapi yaniti okunamadi" }
+    Write-Log "[CLAUDE_YEDEK_ENGELLENDI] $Model atlandi: $why -> Hedef: $TargetDesc"
+    Remove-Item -LiteralPath $ctxFile -Force -ErrorAction SilentlyContinue
+    return $null
+}
+
+function Save-ClaudeBackupUsage([string]$CtxFile) {
+    if ([string]::IsNullOrWhiteSpace($CtxFile) -or (-not (Test-Path -LiteralPath $CtxFile))) { return }
+    $gatePy = Join-Path $PSScriptRoot "claude_backup_gate.py"
+    $pyExe = Resolve-AkePythonExecutable
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        [void](& $pyExe $gatePy book --config "$($Cfg.ConfigPath)" --ctx "$CtxFile" 2>$null)
+    } catch { } finally {
+        $ErrorActionPreference = $prevEap
+        Remove-Item -LiteralPath $CtxFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Add-AuditRetryRecord([string]$ReportPath) {
     if ([string]::IsNullOrWhiteSpace($ReportPath)) { return }
     $list = @()
@@ -1252,7 +1360,19 @@ function Invoke-GeminiWithExternalFallbacks(
                 Write-Log "[GEMINI_KOTA_PAS] Yedek $fb atlandi (Gemini kotasi beklemede) -> Hedef: $TargetDesc"
                 continue
             }
-            if (Invoke-Agy $fb $PromptText $TargetDesc $TimeoutMinutes) {
+            if ((Test-IsAgyThirdPartyModel $fbSpec) -and (Test-Agy3pQuotaPaused)) {
+                Write-Log "[AGY_3P_KOTA_PAS] Yedek $fb atlandi (agy Claude/GPT kotasi beklemede) -> Hedef: $TargetDesc"
+                continue
+            }
+            # Claude Code after an agy primary = backup: same gate as the Python router.
+            $backupCtx = $null
+            if (($fbSpec.Provider -eq "claude") -and ($primarySpec.Provider -ne "claude")) {
+                $backupCtx = Test-ClaudeBackupGate $fb $TargetDesc
+                if (-not $backupCtx) { continue }
+            }
+            $fbOk = Invoke-Agy $fb $PromptText $TargetDesc $TimeoutMinutes
+            if ($backupCtx) { Save-ClaudeBackupUsage $backupCtx }
+            if ($fbOk) {
                 if (($fb -like "gpt-oss*") -and (-not [string]::IsNullOrWhiteSpace($RetryTagOnGpt))) {
                     Add-AuditRetryRecord $RetryTagOnGpt
                 }
@@ -1260,6 +1380,9 @@ function Invoke-GeminiWithExternalFallbacks(
             }
             if ($fbSpec.Provider -eq "claude") {
                 Set-ClaudeQuotaPauseFromLog
+            }
+            if (Test-IsAgyThirdPartyModel $fbSpec) {
+                Set-Agy3pQuotaPauseFromLog
             }
             if (-not (Test-InternetConnection)) {
                 Write-Log "[BAGLANTI_YOK] Internet olmadigi icin sonraki yedege gecilmedi -> $TargetDesc"

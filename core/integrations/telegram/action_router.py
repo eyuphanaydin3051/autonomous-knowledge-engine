@@ -2017,7 +2017,8 @@ def _handle_usage_command(
     }
 
 
-_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium")
+# agy models first; the trailing Claude Code model is a gated backup (_claude_backup_gate).
+_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium", "claude:sonnet:high")
 
 
 def _dev_model_chain(selected: str) -> List[str]:
