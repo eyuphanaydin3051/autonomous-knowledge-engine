@@ -504,8 +504,11 @@ def run_selected_audit(
     }
     _write_json_atomic(live_state_path, init_state)
 
-    out_log = state_res / "canli-cikti.log"
-    err_log = state_res / "canli-hata.log"
+    # The watcher writes canli-cikti.log / canli-hata.log itself (and truncates them per model run).
+    # Redirecting its stdout there too left a stale handle offset that overwrote the middle of the
+    # live log, so the raw process streams go to their own files.
+    out_log = state_res / "panel-baslatici-cikti.log"
+    err_log = state_res / "panel-baslatici-hata.log"
     out_fh = None
     err_fh = None
     try:
@@ -664,8 +667,11 @@ def run_selected_terminology(
     }
     _write_json_atomic(live_state_path, init_state)
 
-    out_log = state_res / "canli-cikti.log"
-    err_log = state_res / "canli-hata.log"
+    # The watcher writes canli-cikti.log / canli-hata.log itself (and truncates them per model run).
+    # Redirecting its stdout there too left a stale handle offset that overwrote the middle of the
+    # live log, so the raw process streams go to their own files.
+    out_log = state_res / "panel-baslatici-cikti.log"
+    err_log = state_res / "panel-baslatici-hata.log"
     out_fh = None
     err_fh = None
     try:

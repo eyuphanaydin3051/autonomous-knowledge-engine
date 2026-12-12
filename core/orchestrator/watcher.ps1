@@ -720,6 +720,8 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
         $psi.RedirectStandardInput = $isClaude
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
         $proc = [System.Diagnostics.Process]::Start($psi)
         if ($isClaude) {
             try { $proc.StandardInput.Close() } catch { }
@@ -1266,6 +1268,7 @@ function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
         return $ctxFile
     }
     $why = if ($res) { [string]$res.reason } else { "kapi yaniti okunamadi" }
+    $script:LastClaudeGateBlock = ($why -replace '\s*\(.*$', '')
     Write-Log "[CLAUDE_YEDEK_ENGELLENDI] $Model atlandi: $why -> Hedef: $TargetDesc"
     Remove-Item -LiteralPath $ctxFile -Force -ErrorAction SilentlyContinue
     return $null
@@ -1283,6 +1286,45 @@ function Save-ClaudeBackupUsage([string]$CtxFile) {
         $ErrorActionPreference = $prevEap
         Remove-Item -LiteralPath $CtxFile -Force -ErrorAction SilentlyContinue
     }
+}
+
+# --- Quota alarm de-duplication -------------------------------------------------------------
+# The chain runs every 15 min; while the same providers stay exhausted the alarm is sent once,
+# with the known reset times. Any successful model run clears the state.
+$QuotaAlarmFile = Join-Path $ScriptDir ".kota-alarm-durumu.json"
+
+function Get-PauseUntilText([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return "" }
+    try {
+        $d = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $r = if ($d.retry_after) { [string]$d.retry_after } elseif ($d.PauseUntil) { [string]$d.PauseUntil } else { "" }
+        if ($r) { return ([datetime]::Parse($r)).ToString("dd.MM HH:mm") }
+    } catch { }
+    return ""
+}
+
+function Send-QuotaAlarmOnce([string]$TargetDesc) {
+    $parts = @(); $lines = @()
+    if (Test-GeminiQuotaPaused) { $parts += "gemini"; $lines += "Gemini (agy): kota dolu, yeniden deneme " + (Get-PauseUntilText $GeminiPauseFile) }
+    if (Test-Agy3pQuotaPaused) { $parts += "agy3p"; $lines += "agy Claude/GPT: kota dolu, yenilenme " + (Get-PauseUntilText $Agy3pPauseFile) }
+    if (Test-ClaudeQuotaPaused) { $parts += "claude"; $lines += "Claude Code: limit, yeniden deneme " + (Get-PauseUntilText $ClaudePauseFile) }
+    if ($script:LastClaudeGateBlock) { $parts += "claude-kapi"; $lines += "Claude Code yedegi: $($script:LastClaudeGateBlock)" }
+    $key = if ($parts.Count) { ($parts | Sort-Object) -join "+" } else { "bilinmeyen" }
+    $prev = $null
+    try { if (Test-Path -LiteralPath $QuotaAlarmFile) { $prev = Get-Content -LiteralPath $QuotaAlarmFile -Raw -Encoding UTF8 | ConvertFrom-Json } } catch { }
+    if ($prev -and ([string]$prev.key -eq $key)) {
+        Write-Log "[KOTA_ALARM_TEKRAR_YOK] Ayni kota durumu ($key) icin bildirim $($prev.sent_at) tarihinde gonderildi; tekrar gonderilmedi."
+        return
+    }
+    [PSCustomObject]@{ key = $key; sent_at = (Get-Date).ToString("o"); target = $TargetDesc } | ConvertTo-Json -Depth 3 | Set-Content -Path $QuotaAlarmFile -Encoding UTF8
+    $msg = "Tüm birincil ve yedek modeller başarısız oldu: $TargetDesc"
+    if ($lines.Count) { $msg += "`n" + ($lines -join "`n") }
+    $msg += "`nAynı kota durumu sürdükçe bu bildirim tekrarlanmayacak."
+    Send-AkeNotification -Config $Cfg -EventType "quota_exhausted" -Title "Model Havuzu / Kota Alarmı" -Message $msg
+}
+
+function Clear-QuotaAlarmState {
+    if (Test-Path -LiteralPath $QuotaAlarmFile) { Remove-Item -LiteralPath $QuotaAlarmFile -Force -ErrorAction SilentlyContinue }
 }
 
 function Add-AuditRetryRecord([string]$ReportPath) {
@@ -1313,12 +1355,14 @@ function Invoke-GeminiWithExternalFallbacks(
     [string]$RetryTagOnGpt = ""
 ) {
     $prevFallback = $script:CurrentFallbackUsed
+    $script:LastClaudeGateBlock = $null
     try {
         $script:CurrentFallbackUsed = $false
         $primarySpec = Parse-ModelSpec $PrimaryGemini
         if ($primarySpec.Provider -eq "claude") {
             if (-not (Test-ClaudeQuotaPaused)) {
                 if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
+                    Clear-QuotaAlarmState
                     return $true
                 }
                 if (-not (Test-InternetConnection)) {
@@ -1336,6 +1380,7 @@ function Invoke-GeminiWithExternalFallbacks(
         } else {
             if (-not (Test-GeminiQuotaPaused)) {
                 if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
+                    Clear-QuotaAlarmState
                     return $true
                 }
                 if (-not (Test-InternetConnection)) {
@@ -1379,6 +1424,7 @@ function Invoke-GeminiWithExternalFallbacks(
                 if (($fb -like "gpt-oss*") -and (-not [string]::IsNullOrWhiteSpace($RetryTagOnGpt))) {
                     Add-AuditRetryRecord $RetryTagOnGpt
                 }
+                Clear-QuotaAlarmState
                 return $true
             }
             if ($fbSpec.Provider -eq "claude") {
@@ -1397,7 +1443,7 @@ function Invoke-GeminiWithExternalFallbacks(
             Write-Log "UYARI: Yedek model $fb basarisiz oldu, sonraki modele geciliyor -> Hedef: $TargetDesc"
         }
         Write-Log "[TUM_MODEL_KOTASI_DOLU] Tum ana ve yedek modeller basarisiz oldu -> $TargetDesc"
-        Send-AkeNotification -Config $Cfg -EventType "quota_exhausted" -Title "Model Havuzu / Kota Alarmı" -Message "Tüm birincil ve yedek modeller başarısız oldu: $TargetDesc"
+        Send-QuotaAlarmOnce $TargetDesc
         return $false
     } finally {
         $script:CurrentFallbackUsed = $prevFallback
@@ -3869,7 +3915,7 @@ finally {
         try { [void](Update-PriorityQueue $WindowMinutes) } catch { }
         try {
             $mapScript = Join-Path $PSScriptRoot "map-generator.ps1"
-            if (Test-Path -LiteralPath $mapScript) { & $mapScript -ConfigPath $Cfg.ConfigPath | Out-Null }
+            if (Test-Path -LiteralPath $mapScript) { & $mapScript -ConfigPath $Cfg.ConfigPath *>$null }
         } catch { }
         try { [void](Save-WorkspaceGitSnapshot $Cfg "Session" $Mode) } catch { }
         Release-Lock

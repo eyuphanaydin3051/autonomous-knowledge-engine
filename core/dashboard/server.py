@@ -1432,8 +1432,9 @@ def _launch_ps_hidden(script: Path, args: Optional[List[str]] = None) -> tuple:
     err_fh = None
     try:
         OUT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        out_fh = open(OUT_LOG_PATH, "a", encoding="utf-8", errors="replace")
-        err_fh = open(ERR_LOG_PATH, "a", encoding="utf-8", errors="replace")
+        # Not the live logs: the watcher truncates and writes those itself (see audit_api).
+        out_fh = open(SCRIPTS_DIR / "panel-baslatici-cikti.log", "a", encoding="utf-8", errors="replace")
+        err_fh = open(SCRIPTS_DIR / "panel-baslatici-hata.log", "a", encoding="utf-8", errors="replace")
         proc = subprocess.Popen(
             cmd,
             cwd=cwd,
