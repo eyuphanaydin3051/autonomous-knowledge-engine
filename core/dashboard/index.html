@@ -1054,6 +1054,37 @@
       }
     }
 
+    function fmtUsageReset(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const dayDiff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+      const gunler = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
+      const when = dayDiff === 0 ? `Bugün ${hm}` : (dayDiff === 1 ? `Yarın ${hm}` : `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${gunler[d.getDay()]} ${hm}`);
+      let mins = Math.max(0, Math.round((d - now) / 60000));
+      const g = Math.floor(mins / 1440); mins -= g * 1440;
+      const sa = Math.floor(mins / 60); const dk = mins - sa * 60;
+      const rem = mins <= 0 && g === 0 && sa === 0 ? 'şimdi' : [g ? `${g} g` : '', sa ? `${sa} sa` : '', (!g && dk) ? `${dk} dk` : ''].filter(Boolean).join(' ');
+      return `<span style="white-space:nowrap;">${when}</span> <span style="color:var(--muted); white-space:nowrap;">(${rem || '<1 dk'})</span>`;
+    }
+
+    function usageLimitRow(label, pct, resetIso, disabledText = '') {
+      let val;
+      if (disabledText) {
+        val = `<b style="color:var(--muted);">${esc(disabledText)}</b>`;
+      } else {
+        const col = pct >= 50 ? '#22c55e' : (pct >= 20 ? '#eab308' : '#ef4444');
+        val = `<span style="white-space:nowrap;"><b style="color:${col};">%${pct}</b> <span style="color:var(--muted);">kalan</span></span>`;
+      }
+      const rs = fmtUsageReset(resetIso);
+      return `<div style="display:grid; grid-template-columns:52px 74px minmax(0,1fr); gap:6px; padding-left:18px; align-items:baseline;">
+        <span style="color:var(--muted);">${label}</span><span>${val}</span>
+        <span style="text-align:right; min-width:0;" title="Limitin tamamen yenileneceği zaman">${rs ? '↻ ' + rs : '<span style="color:var(--muted);">↻ —</span>'}</span></div>`;
+    }
+
     function renderLiveUsage(liveUsage) {
       const wrap = document.getElementById('cardLiveUsageWrap');
       if (!wrap) return;
@@ -1066,15 +1097,14 @@
       if (agy && agy.ok && Array.isArray(agy.groups)) {
         const gemGrp = agy.groups.find(g => String(g.name || '').toLowerCase().includes('gemini')) || agy.groups[0];
         if (gemGrp && Array.isArray(gemGrp.buckets)) {
-          const parts = gemGrp.buckets.map(b => {
-            const win = String(b.window || '').toLowerCase();
-            const lbl = (win === 'weekly' || String(b.name || '').toLowerCase().includes('weekly')) ? 'Haftalık' : '5 Saat';
-            if (b.disabled) return `<span>${lbl}: <b>Devre dışı</b></span>`;
+          rows.push(`<div>🔷 <b>Gemini (agy)</b></div>`);
+          const isWeekly = b => String(b.window || '').toLowerCase() === 'weekly' || String(b.name || '').toLowerCase().includes('weekly');
+          const sorted = [...gemGrp.buckets].sort((a, b) => (isWeekly(a) ? 1 : 0) - (isWeekly(b) ? 1 : 0));
+          sorted.forEach(b => {
+            const lbl = isWeekly(b) ? 'Haftalık' : '5 Saat';
             const pct = Math.round(Math.max(0, Math.min(1, Number(b.remaining_fraction || 0))) * 100);
-            const col = pct >= 50 ? '#22c55e' : (pct >= 20 ? '#eab308' : '#ef4444');
-            return `<span>${lbl}: <b style="color:${col};">%${pct}</b></span>`;
+            rows.push(usageLimitRow(lbl, pct, b.reset_time, b.disabled ? 'Devre dışı' : ''));
           });
-          rows.push(`<div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;"><span>🔷 <b>Gemini (agy)</b></span><span>${parts.join(' · ')}</span></div>`);
         }
       } else if (agy && agy.error) {
         rows.push(`<div style="color:var(--muted);">🔷 Gemini (agy): ${esc(agy.error)}</div>`);
@@ -1083,24 +1113,14 @@
       const cl = liveUsage.claude;
       if (cl && cl.installed) {
         const plan = cl.plan_tier ? ` (${esc(String(cl.plan_tier).toUpperCase())})` : '';
-        const clParts = [];
-        if (cl.weekly_remaining_pct !== null && cl.weekly_remaining_pct !== undefined) {
-          const wp = Math.round(Number(cl.weekly_remaining_pct));
-          const wcol = wp >= 50 ? '#22c55e' : (wp >= 20 ? '#eab308' : '#ef4444');
-          clParts.push(`<span>Haftalık: <b style="color:${wcol};">%${wp}</b></span>`);
-        }
-        if (cl.session_remaining_pct !== null && cl.session_remaining_pct !== undefined) {
-          const sp = Math.round(Number(cl.session_remaining_pct));
-          const scol = sp >= 50 ? '#22c55e' : (sp >= 20 ? '#eab308' : '#ef4444');
-          clParts.push(`<span>5 Saat: <b style="color:${scol};">%${sp}</b></span>`);
-        }
-        let rightHtml = clParts.join(' · ');
-        if (!rightHtml) {
-          if (cl.paused) rightHtml = `<span style="color:#eab308;">● Beklemede (↻ ${esc(cl.pause_until || '?')})</span>`;
-          else if (cl.logged_in) rightHtml = '<span style="color:#22c55e;">● Müsait</span>';
-          else rightHtml = '<span style="color:#ef4444;">● Oturum Kapalı</span>';
-        }
-        rows.push(`<div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;"><span>🟣 <b>Claude Code${plan}</b></span><span>${rightHtml}</span></div>`);
+        const hasS = cl.session_remaining_pct !== null && cl.session_remaining_pct !== undefined;
+        const hasW = cl.weekly_remaining_pct !== null && cl.weekly_remaining_pct !== undefined;
+        let status = '';
+        if (cl.paused) status = `<span style="color:#eab308;">● Beklemede (↻ ${esc(cl.pause_until || '?')})</span>`;
+        else if (!hasS && !hasW) status = cl.logged_in ? '<span style="color:#22c55e;">● Müsait</span>' : '<span style="color:#ef4444;">● Oturum Kapalı</span>';
+        rows.push(`<div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:2px;"><span>🟣 <b>Claude Code${plan}</b></span><span>${status}</span></div>`);
+        if (hasS) rows.push(usageLimitRow('5 Saat', Math.round(Number(cl.session_remaining_pct)), cl.session_reset_iso));
+        if (hasW) rows.push(usageLimitRow('Haftalık', Math.round(Number(cl.weekly_remaining_pct)), cl.weekly_reset_iso));
       }
       if (liveUsage.updatedAt) {
         rows.push(`<div style="font-size:11px; color:var(--muted); display:flex; justify-content:space-between;"><span>0-token sorgu: ${esc(liveUsage.updatedAt)}</span><span>agy usage + claude /usage</span></div>`);

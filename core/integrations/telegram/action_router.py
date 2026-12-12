@@ -1709,6 +1709,52 @@ def format_agy_usage(
     return "\n".join(lines)
 
 
+_CLAUDE_MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
+
+
+def _parse_claude_reset_text(text: Optional[str], now_local: datetime) -> Optional[str]:
+    """Turn Claude /usage reset text ("Dec 12, 4:20pm (Europe/Istanbul)", "5pm") into a local ISO timestamp."""
+    if not text:
+        return None
+    m = re.search(
+        r"(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s*(?:at\s+)?)?"
+        r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>am|pm)",
+        text,
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    try:
+        hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "pm" else 0)
+        minute = int(m.group("mi") or 0)
+        tz = now_local.tzinfo
+        tz_m = re.search(r"\(([A-Za-z_]+/[A-Za-z_/]+)\)", text)
+        if re.search(r"\((?:UTC|GMT)\)", text):
+            tz = timezone.utc
+        elif tz_m:
+            try:
+                from zoneinfo import ZoneInfo
+                tz = ZoneInfo(tz_m.group(1))
+            except Exception:
+                tz = now_local.tzinfo
+        now_tz = now_local.astimezone(tz)
+        if m.group("mon"):
+            month = _CLAUDE_MONTHS.get(m.group("mon").lower()[:3])
+            if not month:
+                return None
+            dt = now_tz.replace(month=month, day=int(m.group("day")), hour=hour, minute=minute, second=0, microsecond=0)
+            if dt < now_tz - timedelta(days=180):  # Dec -> Jan rollover
+                dt = dt.replace(year=dt.year + 1)
+        else:
+            dt = now_tz.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if dt < now_tz:
+                dt += timedelta(days=1)
+        return dt.isoformat()
+    except Exception:
+        return None
+
+
 def fetch_claude_usage_status(
     claude_exe_cfg: str = "auto",
     *,
@@ -1793,8 +1839,10 @@ def fetch_claude_usage_status(
                     uproc = subprocess.run(usage_cmd, **ukwargs)
                     urc, uout = uproc.returncode, uproc.stdout or ""
                 if urc == 0 and uout:
+                    # Claude may insert extra fields between "used" and "resets",
+                    # e.g. "26% used · 40m of 5h · resets Dec 12, 4:20pm (Europe/Istanbul)".
                     m_sess = re.search(
-                        r"Current\s+session\s*:\s*(\d+)\s*%\s*used(?:\s*[·•\-]\s*resets\s+([^\r\n]+))?",
+                        r"Current\s+session\s*:\s*(\d+)\s*%\s*used(?:[^\r\n]*?\bresets\s+([^\r\n]+))?",
                         uout,
                         re.IGNORECASE,
                     )
@@ -1804,7 +1852,7 @@ def fetch_claude_usage_status(
                         result["session_remaining_pct"] = 100 - u_pct
                         result["session_reset"] = (m_sess.group(2) or "").strip()
                     m_week = re.search(
-                        r"Current\s+week(?:\s*\([^)]*\))?\s*:\s*(\d+)\s*%\s*used(?:\s*[·•\-]\s*resets\s+([^\r\n]+))?",
+                        r"Current\s+week(?:\s*\([^)]*\))?\s*:\s*(\d+)\s*%\s*used(?:[^\r\n]*?\bresets\s+([^\r\n]+))?",
                         uout,
                         re.IGNORECASE,
                     )
@@ -1815,6 +1863,9 @@ def fetch_claude_usage_status(
                         result["weekly_reset"] = (m_week.group(2) or "").strip()
             except Exception:
                 pass
+
+    result["session_reset_iso"] = _parse_claude_reset_text(result["session_reset"], now_local)
+    result["weekly_reset_iso"] = _parse_claude_reset_text(result["weekly_reset"], now_local)
 
     state_p = Path(state_dir).resolve() if state_dir is not None else None
     if state_p is not None and state_p.is_dir():
@@ -1889,7 +1940,8 @@ def format_claude_usage_block(claude_status: Optional[Dict[str, Any]]) -> str:
         wdot = "🟢" if wp >= 50 else ("🟡" if wp >= 20 else "🔴")
         lines.append(f"• {wdot} Haftalık: [{wbar}] %{wp} kalan (%{100 - wp} kullanıldı)")
         if claude_status.get("weekly_reset"):
-            lines.append(f"  ↻ Yenilenme: {claude_status['weekly_reset']}")
+            _fmt = _format_reset_local(claude_status.get("weekly_reset_iso"), datetime.now().astimezone()) if claude_status.get("weekly_reset_iso") else None
+            lines.append(f"  ↻ Yenilenme: {_fmt or claude_status['weekly_reset']}")
     if s_rem is not None:
         sp = max(0, min(100, int(s_rem)))
         sfilled = max(0, min(10, int(round(sp / 10.0))))
@@ -1897,7 +1949,8 @@ def format_claude_usage_block(claude_status: Optional[Dict[str, Any]]) -> str:
         sdot = "🟢" if sp >= 50 else ("🟡" if sp >= 20 else "🔴")
         lines.append(f"• {sdot} 5 Saatlik: [{sbar}] %{sp} kalan (%{100 - sp} kullanıldı)")
         if claude_status.get("session_reset"):
-            lines.append(f"  ↻ Yenilenme: {claude_status['session_reset']}")
+            _fmt = _format_reset_local(claude_status.get("session_reset_iso"), datetime.now().astimezone()) if claude_status.get("session_reset_iso") else None
+            lines.append(f"  ↻ Yenilenme: {_fmt or claude_status['session_reset']}")
 
     if w_rem is None and s_rem is None:
         lines.append("• 🟢 Durum: Müsait (Oturum aktif · Yalnızca projeler)")
