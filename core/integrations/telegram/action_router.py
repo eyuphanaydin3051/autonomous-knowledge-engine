@@ -1187,13 +1187,21 @@ def _read_local_quarantine(
     return items
 
 
+def _session_provider(session: Dict[str, Any]) -> str:
+    """Which CLI ran a session record: the recorded Provider, else the model spec.
+    Only `claude:<model>` runs on Claude Code; `claude-opus-...` style ids are agy's Claude models."""
+    prov = str(session.get("Provider") or "").strip().lower()
+    if prov in ("claude", "agy"):
+        return prov
+    return _parse_model_spec(str(session.get("Model") or ""))[0]
+
+
 def _resume_hint(session: Dict[str, Any]) -> str:
     """Resume command for a session record, by engine (Claude Code or agy)."""
     cid = str(session.get("ConversationId") or "").strip()
     if not cid:
         return ""
-    model = str(session.get("Model") or "").strip().lower()
-    if model.startswith("claude") or str(session.get("Provider") or "").lower() == "claude":
+    if _session_provider(session) == "claude":
         return f"claude --resume {cid}"
     return f"agy --conversation {cid}"
 
@@ -1204,7 +1212,7 @@ def _short_target(session: Dict[str, Any], limit: int = 90) -> str:
 
 
 def _engine_icon(session: Dict[str, Any]) -> str:
-    return "🟣" if str(session.get("Model") or "").strip().lower().startswith("claude") else "🔷"
+    return "🟣" if _session_provider(session) == "claude" else "🔷"
 
 
 def _count_claude_jobs(timeout: int = 6) -> Optional[int]:

@@ -1159,7 +1159,8 @@ def _session_engine(s: Dict[str, Any]) -> str:
     prov = str(s.get("Provider") or "").strip().lower()
     if prov in ("claude", "agy"):
         return prov
-    return "claude" if str(s.get("Model") or "").lower().startswith("claude") else "agy"
+    # Only `claude:<model>[:effort]` runs on Claude Code; `claude-opus-...` ids are agy's Claude models.
+    return "claude" if str(s.get("Model") or "").strip().lower().startswith("claude:") else "agy"
 
 
 def get_conversation_detail(conv_id: str) -> Dict[str, Any]:
