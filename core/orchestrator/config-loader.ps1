@@ -330,6 +330,8 @@ print(json.dumps(out, ensure_ascii=True))
         StandardFallbacks    = if ($modCfg.standard_fallbacks) { @($modCfg.standard_fallbacks) } else { @("claude-sonnet-5-5-medium") }
         LightPrimary         = if ($modCfg.light_primary) { [string]$modCfg.light_primary } else { "gemini-4-hydrogen-low" }
         LightFallbacks       = if ($modCfg.light_fallbacks) { @($modCfg.light_fallbacks) } else { @("claude-sonnet-5-5-low", "claude-sonnet-5-5-medium") }
+        TerminologyPrimary   = if ($modCfg.terminology_primary) { [string]$modCfg.terminology_primary } else { "gemini-4-hydrogen-low" }
+        TerminologyFallbacks = if ($modCfg.terminology_fallbacks) { @($modCfg.terminology_fallbacks) } else { @("claude-sonnet-5-5-low", "gemini-4-hydrogen-medium") }
     }
 
     $schedulerObj = [PSCustomObject]@{

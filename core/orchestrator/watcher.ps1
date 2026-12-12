@@ -1217,7 +1217,8 @@ function Set-Agy3pQuotaPauseFromLog {
     $errLog = Join-Path $ScriptDir "canli-hata.log"
     if (-not (Test-Path -LiteralPath $errLog)) { return }
     $raw = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8
-    if ($raw -notmatch "(?i)Third-party quota reached") { return }
+    # agy wording varies: "Third-party quota reached", "5-hour third-party usage limit reached".
+    if ($raw -notmatch "(?i)third-party (quota|usage limit) reached") { return }
     $delaySec = 3600
     if ($raw -match "Resets in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?") {
         $h = if ($matches[1]) { [int]$matches[1] } else { 0 }
@@ -1253,7 +1254,7 @@ function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
     $prevEap = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $raw = & $pyExe $gatePy check --config "$($Cfg.ConfigPath)" --course "$jobCourse" --ctx-out "$ctxFile" 2>$null
+        $raw = & $pyExe $gatePy check --config "$($Cfg.ConfigPath)" "--course=$jobCourse" --ctx-out "$ctxFile" 2>$null
         $res = ($raw -join "`n") | ConvertFrom-Json
     } catch {
         $res = $null
@@ -1429,7 +1430,8 @@ function Invoke-HydrogenLowAgy([string]$PromptText, [string]$TargetDesc = "", [i
 }
 
 function Invoke-TerminologyMicroAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 10) {
-    return (Invoke-GeminiWithExternalFallbacks "gemini-4-hydrogen-low" @("claude-sonnet-5-5-low", "gemini-4-hydrogen-medium") $PromptText $TargetDesc $TimeoutMinutes "")
+    # Profile: models.terminology_primary / terminology_fallbacks (a trailing `claude:` model is a gated backup).
+    return (Invoke-GeminiWithExternalFallbacks $Cfg.Models.TerminologyPrimary $Cfg.Models.TerminologyFallbacks $PromptText $TargetDesc $TimeoutMinutes "")
 }
 
 function Run-TerminologyAudit(

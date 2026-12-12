@@ -88,6 +88,7 @@ Get-Content "<STATE_DIR>\canli-hata.log"
 23. **agy Tükenince Claude Code (Kapılı):** Bir agy zincirinin sonundaki `claude:` modeli yedektir; izleyici de Python ile aynı kapıyı (`claude_backup_gate.py check/book`, `models.claude_backup` alt sınırları ve pay defteri `claude-yedek-kota.json`) kullanır. Gece hattında Claude yedeği yoktur. agy "Third-party quota reached" verince `.agy-3p-quota-pause.json` ile agy claude-*/gpt-* modelleri yenilenmeye kadar atlanır.
 24. **Log Yazımı Paylaşımlı:** `izleyici.log` / `canli-cikti.log` `Add-SharedText` ile yazılır. `Add-Content` bir okuyucu (`tail -F`, `Get-Content -Wait`) dosyayı açık tuttuğu sürece sessizce başarısız oluyordu (`izleyici-hatalar.log`'da "başka bir işlem tarafından kullanıldığından").
 25. **Dinamik Yedek Sınırları ve Sınav Modu:** Claude yedek kapısı, proje talebi varken (yarım faz veya otomatik tetiklenebilir projede açık faz) temel `claude_backup` sınırlarını, talep yokken veya `sinav_modu.ders` işinde `bitis`'e kadar `claude_backup.relaxed` sınırlarını kullanır. Haftalık alt sınır, haftalık yenilenmeye kalan saat / 168 oranında küçülür. Sınav dersi izleyici kuyruğunda acil sayılır; mod `bitis`'te kendiliğinden kapanır.
+26. **PS 5.1 Boş Argüman:** Native bir programa `"$bos"` biçiminde boş bir değer geçirilirse PowerShell 5.1 argümanı hiç göndermez; `--anahtar "$deger"` değersiz kalır. Boş olabilen değerleri `"--anahtar=$deger"` biçiminde tek argüman olarak geçir (dersi olmayan terminoloji işlerinde Claude yedek kapısı bu yüzden hep "yanıt okunamadı" veriyordu).
 
 ---
 
