@@ -104,6 +104,9 @@ try {
 $State = Read-WatchdogState
 $ignoreResults = @()
 if ($Expected.PSObject.Properties["ignore_results"]) { $ignoreResults = @($Expected.ignore_results | ForEach-Object { [long]$_ }) }
+# 0x800710E0 (2147946720): trigger refused because an instance is already running (IgnoreNew).
+$overlapResults = @([long]2147946720)
+if ($Expected.PSObject.Properties["overlap_results"]) { $overlapResults = @($Expected.overlap_results | ForEach-Object { [long]$_ }) }
 
 # Skip the first minutes after boot/resume-from-hibernate: tasks are still starting.
 $uptimeMin = 999
@@ -146,7 +149,17 @@ foreach ($exp in @($Expected.tasks)) {
             $res = [long]$info.LastTaskResult
             $key = "fail:$name"
             $runStamp = $info.LastRunTime.ToString("s")
-            if ($ignoreResults -notcontains $res) {
+            # Overlap skip: with MultipleInstances=IgnoreNew a trigger that fires while the previous
+            # instance is still running is refused and recorded as 0x800710E0. Not a failure when the
+            # task is Running, or when battery rules cannot be the cause of the refusal.
+            $isOverlapSkip = $false
+            if ($overlapResults -contains $res -and [string]$task.Settings.MultipleInstances -eq "IgnoreNew") {
+                $isOverlapSkip = ($realState -eq "Running") -or (-not [bool]$task.Settings.DisallowStartIfOnBatteries)
+            }
+            if ($isOverlapSkip) {
+                if ($Mode -eq "Report") { Write-WatchdogLog "[CAKISMA_ATLAMA] $name : $($info.LastRunTime.ToString('dd.MM HH:mm')) tetigi onceki calisma surerken atlandi (IgnoreNew)" }
+                Clear-Notified $State $key
+            } elseif ($ignoreResults -notcontains $res) {
                 $hex = "0x{0:X}" -f ([uint32]($res -band 0xFFFFFFFF))
                 $line = "$name : son calisma $($info.LastRunTime.ToString('dd.MM HH:mm')) sonuc $res ($hex)"
                 $failLines.Add($line)
