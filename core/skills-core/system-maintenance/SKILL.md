@@ -83,6 +83,8 @@ Get-Content "<STATE_DIR>\canli-hata.log"
 18. **Zamanlayıcı Kanıtı:** Görev davranışını etkileyen düzeltme, görev `Start-ScheduledTask` ile tetiklenip `LastTaskResult = 0` ve yeni log satırı görülmeden doğrulanmış sayılmaz; elle çalıştırma yalnızca komutu kanıtlar.
 19. **Gizli Hata Özeti:** `watcher.ps1` `SilentlyContinue` ile çalıştığı için her turun sonunda `$Error` özetini (konum + mesaj, tekilleştirilmiş) `izleyici-hatalar.log` dosyasına yazar; akışı değiştirmez.
 20. **Telegram Gönderim Dayanıklılığı:** `notifier.py` 429'da `retry_after` (≤ 60 sn) kadar, 5xx/ağ hatasında artan bekleme + jitter ile en fazla 3 deneme yapar. Bot log'unda token `bot<REDACTED>` olarak maskelenir (httpx istek URL'leri token içerir).
+21. **Sistem Kapsamı (Ders Yok):** `is_system_scope_request` (sistem/otomasyon/bot/izleyici/zamanlayıcı/panel/log/kök neden + düzelt/çöz/değiştir/geliştir/izin veriyorum) ders tespitinden önce çalışır ve `system_task` niyeti üretir; ders numaraları ("310 projesini bitirip 414'e geçiyor") bu durumda konu sayılır, hedef ders değil. "sistem dinamiği / sistem modeli" gibi mühendislik terimleri hariç tutulur. Onay kartı `dp:sys:<token>` ile `_start_dev_session` çağırır.
+22. **Sessiz Model Düşüşü Yasak:** `_run_light_model_chain` atlanan modelleri `skipped_models` olarak döndürür; sohbet ve geliştirme yanıtları seçili model çalışmadıysa `⚠️ Seçili model … kullanılamadı (neden) → … ile yanıtlandı` notunu ekler. `claude-…` kimlikli modeller agy'nin "Claude and GPT" kotasını, `claude:<model>:<effort>` olanlar claude.exe'yi kullanır.
 
 ---
 

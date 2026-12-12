@@ -313,14 +313,18 @@ _ACTION_SHORT = {
     "close": "cl",
     "list": "ls",
     "refresh": "rf",
+    "system": "sys",
 }
 
 CHAT_MODEL_PRESETS = (
     ("h_med", "gemini-4-hydrogen-medium", "⚡ Hydrogen Medium (Hızlı)"),
     ("h_high", "gemini-4-hydrogen-high", "🧠 Hydrogen High (Dengeli)"),
     ("n_med", "gemini-4-neon-medium", "🔬 Neon Medium (Derin Çözüm)"),
-    ("s_high", "claude-sonnet-5-5-high", "✨ Sonnet 5.5 High"),
-    ("o_med", "claude-opus-5-5-medium", "👑 Opus 5.5 Medium"),
+    ("s_high", "claude-sonnet-5-5-high", "✨ Sonnet 5.5 High (agy)"),
+    ("o_med", "claude-opus-5-5-medium", "👑 Opus 5.5 Medium (agy)"),
+    # Claude Code (claude.exe) — separate quota from agy's "Claude and GPT" bucket; shares the project quota.
+    ("cc_s", "claude:sonnet:high", "🟣 Sonnet 5.5 High (Claude Code)"),
+    ("cc_o", "claude:opus:medium", "🟣 Opus 5.5 Medium (Claude Code)"),
 )
 _CHAT_MODEL_BY_KEY = {k: (m, lbl) for k, m, lbl in CHAT_MODEL_PRESETS}
 _CHAT_MODEL_LABEL_BY_ID = {m: lbl for _, m, lbl in CHAT_MODEL_PRESETS}
@@ -361,10 +365,11 @@ def _match_model_preset_query(query: str) -> Optional[Tuple[str, str]]:
             return mid, lbl
     if "neon" in q:
         return _CHAT_MODEL_BY_KEY["n_med"]
+    via_cc = ("claude code" in q) or ("claude.exe" in q) or q.startswith("claude:") or ("cc" in q.split())
     if "opus" in q:
-        return _CHAT_MODEL_BY_KEY["o_med"]
+        return _CHAT_MODEL_BY_KEY["cc_o" if via_cc else "o_med"]
     if "sonnet" in q:
-        return _CHAT_MODEL_BY_KEY["s_high"]
+        return _CHAT_MODEL_BY_KEY["cc_s" if via_cc else "s_high"]
     if "hydrogen" in q and ("high" in q or "yüksek" in q or "yuksek" in q):
         return _CHAT_MODEL_BY_KEY["h_high"]
     if "hydrogen" in q or "hızlı" in q or "hizli" in q or "default" in q or "varsay" in q:
@@ -388,7 +393,8 @@ def _build_model_picker_response(
         f"{wake_prefix}{header}"
         f"🎛️ Aktif sohbet & soru çözümü modeli:\n"
         f"• {active_label} ({active_model})\n\n"
-        "Değiştirmek için aşağıdan seçin (tüm sorular ve soru fotoğrafları için geçerlidir):"
+        "Değiştirmek için aşağıdan seçin (tüm sorular ve soru fotoğrafları için geçerlidir).\n"
+        "(agy) seçenekleri agy'nin Claude kotasını, (Claude Code) seçenekleri claude.exe / proje kotasını kullanır."
     )
     return {
         "ok": True,
@@ -2003,6 +2009,99 @@ def _handle_usage_command(
     }
 
 
+_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium")
+
+
+def _dev_model_chain(selected: str) -> List[str]:
+    sel = str(selected or "").strip() or "gemini-4-neon-medium"
+    if "hydrogen" in sel.lower():
+        sel = "gemini-4-neon-medium"
+    return [sel] + [m for m in _DEV_FALLBACK_MODELS if m != sel]
+
+
+def _start_dev_session(
+    state_p: Path,
+    ws_p: Path,
+    chat_key: Any,
+    req_text: str,
+    *,
+    kind: str = "gelistir",
+    agy_exe_cfg: str = "auto",
+    runner: Optional[Callable[[List[str]], Tuple[int, str, str]]] = None,
+) -> Dict[str, Any]:
+    """Open a pinned dev/maintenance session (no course) and run its first turn."""
+    chain = _dev_model_chain(_get_selected_chat_model(state_p, fallback_default="gemini-4-neon-medium"))
+    sess = dev_sessions.create_session(
+        state_p,
+        chat_id=chat_key,
+        title=req_text,
+        model=chain[0],
+        kind=kind,
+        pin=True,
+    )
+    res_dev = dev_sessions.run_dev_turn(
+        state_dir=state_p,
+        workspace_root=ws_p,
+        engine_root=CORE_ROOT,
+        session_id=sess["session_id"],
+        user_message=req_text,
+        model_chain=chain,
+        agy_exe_cfg=agy_exe_cfg,
+        run_chain_fn=_run_light_model_chain,
+        runner=runner,
+        timeout=900,
+    )
+    return _with_model_fallback_note(res_dev, chain[0])
+
+
+def _build_system_task_card(user_text: str, *, chat_key: Any, reason_note: str = "") -> Dict[str, Any]:
+    """Approval card for automation-system work: dev session without a course, or re-route as a course job."""
+    token = uuid.uuid4().hex[:10]
+    kind = _dev_session_kind(user_text)
+    spec = {
+        "course": "",
+        "skill": "",
+        "model": "",
+        "targetFiles": [],
+        "prompt": user_text.strip(),
+        "userText": user_text.strip(),
+        "devKind": kind,
+        "notifyTelegram": True,
+        "source": "telegram",
+    }
+    with _PENDING_DISPATCH_LOCK:
+        if len(_PENDING_DISPATCH_MAP) >= 128:
+            _PENDING_DISPATCH_MAP.pop(next(iter(_PENDING_DISPATCH_MAP)), None)
+        _PENDING_DISPATCH_MAP[token] = spec
+    title = "Bakım" if kind == "bakim" else "Geliştirme"
+    text = (
+        f"🛠️ Sistem {title} Görevi Algılandı (ders yok):\n"
+        f"• Görev: {user_text.strip()[:280]}\n"
+        "• Kapsam: otomasyon sistemi (bot, izleyici, zamanlayıcı, panel); ders klasörüne iş açılmaz.\n"
+        f"• Beceriler: akademik-izleyici-bakim / telegram-bot-bakim{reason_note}\n\n"
+        f"Onaylarsanız /{kind} oturumu açılır (tam yetkili, sonuç buraya gelir). Bu aslında bir ders işiyse '📂 Ders Görevi' seçin."
+    )
+    buttons = [
+        [{"text": f"🛠️ {title} Oturumu Başlat", "callback_data": f"dp:sys:{token}"}],
+        [
+            {"text": "📂 Ders Görevi", "callback_data": f"dp:crs:{token}"},
+            {"text": "❌ İptal", "callback_data": f"dp:cn:{token}"},
+        ],
+    ]
+    _update_chat_memory(chat_key, user_text=user_text.strip())
+    return {
+        "ok": True,
+        "mode": "system_task_proposal",
+        "intent": "system_task",
+        "requires_approval": True,
+        "dispatch_token": token,
+        "spec": spec,
+        "buttons": buttons,
+        "text": text,
+        "message": text,
+    }
+
+
 def handle_command(
     command: str,
     *,
@@ -2152,28 +2251,7 @@ def handle_command(
                 "text": "⚠️ Çalışma alanı veya state dizini bulunamadı.",
                 "message": "State dir missing.",
             }
-        sel_model = _get_selected_chat_model(state_p, fallback_default="gemini-4-neon-medium")
-        if "hydrogen" in sel_model.lower():
-            sel_model = "gemini-4-neon-medium"
-        sess = dev_sessions.create_session(
-            state_p,
-            chat_id=chat_id or user_id,
-            title=req_text,
-            model=sel_model,
-            kind=cmd_clean,
-            pin=True,
-        )
-        chain = [sel_model] + [m for m in ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium") if m != sel_model]
-        res_dev = dev_sessions.run_dev_turn(
-            state_dir=state_p,
-            workspace_root=ws_p,
-            engine_root=CORE_ROOT,
-            session_id=sess["session_id"],
-            user_message=req_text,
-            model_chain=chain,
-            run_chain_fn=_run_light_model_chain,
-            timeout=900,
-        )
+        res_dev = _start_dev_session(state_p, ws_p, chat_id or user_id, req_text, kind=cmd_clean)
         if wake_prefix and res_dev.get("text"):
             res_dev["text"] = wake_prefix + res_dev["text"]
         return res_dev
@@ -3221,11 +3299,8 @@ def handle_callback(
             if not sess:
                 return {"ok": False, "kind": kind, "action": action, "text": f"⚠️ Oturum bulunamadı: {item_id}", "message": "Not found"}
             dev_sessions.set_active_session(state_p_cb, chat_id or user_id, item_id)
-            sel_model = str(sess.get("model") or _get_selected_chat_model(state_p_cb))
-            if "hydrogen" in sel_model.lower():
-                sel_model = "gemini-4-neon-medium"
-            chain = [sel_model] + [m for m in ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium") if m != sel_model]
-            return dev_sessions.run_dev_turn(
+            chain = _dev_model_chain(str(sess.get("model") or _get_selected_chat_model(state_p_cb)))
+            return _with_model_fallback_note(dev_sessions.run_dev_turn(
                 state_dir=state_p_cb,
                 workspace_root=ws_p_cb,
                 engine_root=CORE_ROOT,
@@ -3234,7 +3309,7 @@ def handle_callback(
                 model_chain=chain,
                 run_chain_fn=_run_light_model_chain,
                 timeout=900,
-            )
+            ), chain[0])
         return {"ok": False, "kind": kind, "action": action, "text": f"⚠️ Bilinmeyen dev işlemi: {action}", "message": action}
 
     elif kind == "usage":
@@ -3335,6 +3410,7 @@ def handle_callback(
                     row_buf = []
             if row_buf:
                 c_rows.append(row_buf)
+            c_rows.append([{"text": "🛠️ Sistem (ders yok)", "callback_data": f"dp:sys:{item_id}"}])
             msg = "📂 Bu ajan görevi için doğru dersi seçin:"
             return {"ok": True, "kind": kind, "action": action, "buttons": c_rows, "text": msg, "message": msg}
 
@@ -3346,6 +3422,10 @@ def handle_callback(
                     _sk = _profile_course_skill(selected_course, str(spec.get("prompt") or "").lower())
                     if _sk:
                         spec["skill"] = _sk
+                    elif not spec.get("skill"):
+                        spec["skill"] = "konu-anlatimi"
+                    if not spec.get("model"):
+                        spec["model"] = "gemini-4-neon-medium"
                     _PENDING_DISPATCH_MAP[item_id] = spec
             if not spec:
                 msg = "⚠️ Bu ajan görevi artık mevcut değil."
@@ -3370,6 +3450,25 @@ def handle_callback(
                 ],
             ]
             return {"ok": True, "kind": kind, "action": action, "buttons": buttons, "text": card_text, "message": f"Ders: {spec['course']}"}
+
+        if action == "system":
+            with _PENDING_DISPATCH_LOCK:
+                spec = _PENDING_DISPATCH_MAP.pop(item_id, None)
+            if not spec:
+                msg = "⚠️ Bu görev zaten çalıştırılmış veya süresi dolmuş."
+                return {"ok": False, "kind": kind, "action": action, "text": msg, "message": msg}
+            st_p = Path(state_dir).resolve() if state_dir else None
+            ws_p_sys = Path(workspace_root).resolve() if workspace_root else None
+            if st_p is None or ws_p_sys is None:
+                msg = "⚠️ Çalışma alanı veya state dizini bulunamadı."
+                return {"ok": False, "kind": kind, "action": action, "text": msg, "message": msg}
+            req = str(spec.get("userText") or spec.get("prompt") or "").strip()
+            dev_kind = str(spec.get("devKind") or _dev_session_kind(req))
+            _update_chat_memory(chat_id or user_id, clear_course=True)
+            res_sys = _start_dev_session(st_p, ws_p_sys, chat_id or user_id, req, kind=dev_kind)
+            res_sys.setdefault("kind", kind)
+            res_sys.setdefault("action", action)
+            return res_sys
 
         chosen_model_override: Optional[str] = None
         dispatch_token = item_id
@@ -4586,6 +4685,42 @@ def _detect_course_in_text(text: str, courses: Sequence[str], *, allow_bare_digi
     return ""
 
 
+# System / automation scope (no course): the message is about the engine itself, not course content.
+# "sistem" is excluded when it is the engineering term (system-dynamics courses: "sistem dinamiği", "sistem modeli" ...).
+_SYSTEM_NOUN_RE = re.compile(
+    r"(?i)("
+    r"\bsistem(?!\s*(?:dinami|model|matris|denklem|yan[ıi]t|cevab|tepki|parametre|tanımlama|tanimlama|kimli|fonksiyon|transfer|blok|[çc]izge|grafi))|"
+    r"otomasyon|izleyici|watcher|\bbot(?:u|un|a|ta|tan|lar|daki)?\b|telegram|zamanlay[ıi]c[ıi]|zamanlanm[ıi][sş]\s+g[oö]rev|"
+    r"g[oö]rev\s+zamanlay|scheduler|\bpanel(?:i|e|de|den|in)?\b|dashboard|\blog(?:u|lar|da|lara)?\b|k[oö]k\s+neden|"
+    r"\bbetik|\bscript|\bskill|beceri(?:si|ler|yi)?\b|model\s+zinciri|sa[gğ]l[ıi]k\s+bek[çc]isi|\bagy\b|claude\s+code|"
+    r"son\s+\d+\s+g[oö]rev|g[oö]revler(?:i)?\s+ba[sş]ar[ıi]s[ıi]z|ba[sş]ar[ıi]s[ıi]z\s+mesaj"
+    r")"
+)
+_SYSTEM_ACTION_RE = re.compile(
+    r"(?i)("
+    r"d[uü]zelt|[çc][oö]z\b|[çc][oö]z[uü]n|[çc][oö]zs|de[gğ]i[sş]tir|geli[sş]tir|iyile[sş]tir|onar|ekle\b|ekleyin|kald[ıi]r|"
+    r"g[uü]ncelle|yeniden\s+ba[sş]lat|ayarla|belirle|incele\s+ve|analiz\s+et|"
+    r"izin\s+veriyorum|yetki\s+veriyorum|sistem\s+y[oö]netimi"
+    r")"
+)
+
+
+def is_system_scope_request(text: str) -> bool:
+    """True when the user asks to fix/change/develop the automation system itself (bot, watcher,
+    scheduler, panel, logs ...) rather than course content. Course numbers inside such a message
+    (e.g. "310 projesini bitirip 414'e geçiyor") describe the subject, not the target course."""
+    clean = str(text or "").strip()
+    if not clean:
+        return False
+    return bool(_SYSTEM_NOUN_RE.search(clean) and _SYSTEM_ACTION_RE.search(clean))
+
+
+def _dev_session_kind(text: str) -> str:
+    return "bakim" if re.search(
+        r"(?i)(hata|ba[sş]ar[ıi]s[ıi]z|k[oö]k\s+neden|d[uü]zelt|onar|[çc][oö]k|[çc]al[ıi][sş]m[ıi]yor|tak[ıi]l)", str(text or "")
+    ) else "gelistir"
+
+
 def classify_intent(text: str, courses: Sequence[str] = ()) -> str:
     """Classify free-text message into `cancel_action`, Path A (`content_query`), Path B (`agent_dispatch`), or Path C (`system_status_help`)."""
     clean = str(text or "").strip()
@@ -4593,6 +4728,9 @@ def classify_intent(text: str, courses: Sequence[str] = ()) -> str:
         return "system_status_help"
     if _CANCEL_PATTERNS.search(clean):
         return "cancel_action"
+    # Automation-system work (bot / watcher / scheduler / panel) -> dev session, never a course job
+    if is_system_scope_request(clean):
+        return "system_task"
     # Explicit system / command help queries -> Path C
     if _PATH_C_PATTERNS.search(clean) and not _PATH_B_PATTERNS.search(clean):
         return "system_status_help"
@@ -4922,6 +5060,7 @@ def _build_agent_dispatch_card(
         "model": model,
         "targetFiles": target_files,
         "prompt": prompt_to_send,
+        "userText": user_text.replace("(bu sohbetteki çözümü kullan)", "").strip(),
         "notifyTelegram": True,
         "source": "telegram",
     }
@@ -4948,13 +5087,16 @@ def _build_agent_dispatch_card(
                 row_buf = []
         if row_buf:
             c_rows.append(row_buf)
-        c_rows.append([{"text": "❌ İptal", "callback_data": f"dp:cn:{token}"}])
+        c_rows.append([
+            {"text": "🛠️ Sistem (ders yok)", "callback_data": f"dp:sys:{token}"},
+            {"text": "❌ İptal", "callback_data": f"dp:cn:{token}"},
+        ])
         ask_text = (
             "❓ Ajan Görev Devri — Hedef Ders Belirlenemedi:\n"
             f"• Beceri: {skill}\n"
             f"• Görev: {user_text.strip()[:280]}"
             f"{inbox_note}\n\n"
-            "Varsayılan ders ataması kapalıdır. Yanlış derse dosya yazmamak için önce aşağıdan doğru dersi seçin (ardından model seçimi açılacak):"
+            "Varsayılan ders ataması kapalıdır. Yanlış derse dosya yazmamak için önce aşağıdan doğru dersi seçin (ardından model seçimi açılacak). Görev otomasyon sistemiyle ilgiliyse '🛠️ Sistem (ders yok)' seçin:"
         )
         return {
             "ok": True,
@@ -4989,8 +5131,9 @@ def _build_agent_dispatch_card(
         ],
         [
             {"text": f"📂 Ders: {course}", "callback_data": f"dp:crs:{token}"},
-            {"text": "❌ İptal", "callback_data": f"dp:cn:{token}"},
+            {"text": "🛠️ Sistem (ders yok)", "callback_data": f"dp:sys:{token}"},
         ],
+        [{"text": "❌ İptal", "callback_data": f"dp:cn:{token}"}],
     ]
     return {
         "ok": True,
@@ -5228,6 +5371,41 @@ def _run_watched_process(
     return 1, out or "", f"{err or ''}\n[watchdog] {stop_reason}".strip(), True, stop_reason
 
 
+def _model_label(model_id: str) -> str:
+    return _CHAT_MODEL_LABEL_BY_ID.get(str(model_id or ""), str(model_id or "?"))
+
+
+def _model_fallback_note(requested: str, run_res: Dict[str, Any]) -> str:
+    """One-line warning when the selected model did not answer, so a fallback is never silent."""
+    if not run_res or not run_res.get("ok"):
+        return ""
+    used = str(run_res.get("model") or "")
+    if not requested or not used or used == requested:
+        return ""
+    reason = ""
+    for sk in run_res.get("skipped_models") or []:
+        if isinstance(sk, dict) and sk.get("model") == requested:
+            reason = str(sk.get("reason") or "")
+            break
+    if not reason:
+        reason = "yanıt vermedi"
+    hint = ""
+    if _parse_model_spec(requested)[0] != "claude" and requested.lower().startswith("claude-") and "kota" in reason:
+        hint = " agy'nin Claude kotası dolu olabilir; /model → 🟣 (Claude Code) seçeneğini deneyebilirsiniz."
+    return f"⚠️ Seçili model {_model_label(requested)} kullanılamadı ({reason}) → {_model_label(used)} ile yanıtlandı.{hint}"
+
+
+def _with_model_fallback_note(res: Dict[str, Any], requested: str) -> Dict[str, Any]:
+    """Append the fallback note to a dev-session result (run_dev_turn exposes skipped_models)."""
+    if not isinstance(res, dict):
+        return res
+    note = _model_fallback_note(requested, {"ok": res.get("ok"), "model": res.get("model"), "skipped_models": res.get("skipped_models")})
+    if note and res.get("text"):
+        res["text"] = f"{res['text']}\n\n{note}"
+        res["model_fallback_note"] = note
+    return res
+
+
 def _run_light_model_chain(
     *,
     prompt: str,
@@ -5262,10 +5440,12 @@ def _run_light_model_chain(
     last_cid: Optional[str] = conversation_id
     last_err: str = ""
     last_is_rate_limit: bool = False
+    skipped: List[Dict[str, str]] = []
     for model_name in models:
         provider, cli_model, effort = _parse_model_spec(model_name)
         exe_path = claude_exe_path if provider == "claude" else agy_exe_path
         if exe_path is None:
+            skipped.append({"model": model_name, "reason": "CLI bulunamadı"})
             continue
         backup_ctx: Optional[Dict[str, Any]] = None
         if provider == "claude" and runner is None and models and _parse_model_spec(models[0])[0] != "claude":
@@ -5273,6 +5453,7 @@ def _run_light_model_chain(
             logger.info("Claude backup %s for %s: %s", "ALLOWED" if allowed else "BLOCKED", model_name, why)
             if not allowed:
                 last_err = f"Claude yedegi kullanilmadi: {why}"
+                skipped.append({"model": model_name, "reason": "Claude yedeği engellendi"})
                 continue
         attempt_started = time.time()
         grace = min(20, max(10, timeout // 30)) if allow_tools else 0
@@ -5358,6 +5539,7 @@ def _run_light_model_chain(
                 "response": parsed_resp,
                 "conversation_id": parsed_cid or conversation_id,
                 "stderr": stderr.strip(),
+                "skipped_models": skipped,
             }
 
         attempt_elapsed = time.time() - attempt_started
@@ -5379,6 +5561,10 @@ def _run_light_model_chain(
             and attempt_elapsed >= max(45, timeout - grace - 15)
             and not is_quota_err
         )
+        skipped.append({
+            "model": model_name,
+            "reason": "kota/limit dolu" if is_quota_err else ("zaman aşımı" if hit_timeout else f"hata (çıkış kodu {rc})"),
+        })
         if stop_on_timeout and hit_timeout:
             return {
                 "ok": False,
@@ -5403,6 +5589,7 @@ def _run_light_model_chain(
         "response": None,
         "conversation_id": last_cid,
         "stderr": last_err,
+        "skipped_models": skipped,
     }
 
 
@@ -5758,7 +5945,7 @@ def handle_health_chat(
     )
     wake_prefix = ""
     if was_delayed:
-        if intent == "agent_dispatch":
+        if intent in ("agent_dispatch", "system_task"):
             token, buttons = _register_stale_action(
                 {
                     "type": "chat",
@@ -5982,10 +6169,7 @@ def handle_health_chat(
             target_dev_sess = dev_sessions.get_active_session(eff_state_dir, chat_id or user_id)
         if target_dev_sess is not None:
             dev_sessions.set_active_session(eff_state_dir, chat_id or user_id, target_dev_sess["session_id"])
-            sel_model = str(target_dev_sess.get("model") or light_primary)
-            if "hydrogen" in sel_model.lower():
-                sel_model = "gemini-4-neon-medium"
-            dev_chain = [sel_model] + [m for m in ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium") if m != sel_model]
+            dev_chain = _dev_model_chain(str(target_dev_sess.get("model") or light_primary))
             res_dev = dev_sessions.run_dev_turn(
                 state_dir=eff_state_dir,
                 workspace_root=eff_ws_root or CORE_ROOT,
@@ -5998,6 +6182,7 @@ def handle_health_chat(
                 runner=runner,
                 timeout=900,
             )
+            res_dev = _with_model_fallback_note(res_dev, dev_chain[0])
             if wake_prefix and res_dev.get("text"):
                 res_dev["text"] = wake_prefix + res_dev["text"]
             return res_dev
@@ -6023,6 +6208,13 @@ def handle_health_chat(
             workspace_root=Path(eff_ws_root).resolve() if eff_ws_root else None,
             wake_prefix=wake_prefix,
         )
+
+    # --- SYSTEM TASK: automation work without a course -> approval card for a dev session ---
+    if not attached_files and intent == "system_task":
+        card = _build_system_task_card(str(text or ""), chat_key=chat_id or user_id)
+        if wake_prefix:
+            card["text"] = wake_prefix + card["text"]
+        return card
 
     # --- PATH B: Write-Approved Agent Dispatch (Inline Approval Required) ---
     if not attached_files and intent == "agent_dispatch":
@@ -6178,6 +6370,9 @@ def handle_health_chat(
 
     if run_res.get("ok") and run_res.get("response"):
         reply_txt = wake_prefix + str(run_res["response"])
+        fb_note = _model_fallback_note(model_chain[0] if model_chain else light_primary, run_res)
+        if fb_note:
+            reply_txt = f"{reply_txt}\n\n{fb_note}"
     else:
         reply_txt = wake_prefix + (
             "⚠️ Yanıt oluşturulurken zaman aşımı veya model hatası oluştu. Lütfen tekrar deneyin veya `/ajan <görev>` ile doğrudan ajana devredin."

@@ -770,6 +770,7 @@ def run_dev_turn(
         "conversation_id": new_cid or None,
         "dev_status": new_status,
         "model": used_model,
+        "skipped_models": run_res.get("skipped_models") or [],
         "restart_bot": restart_bot,
         "restart_dashboard": restart_dashboard,
         "buttons": buttons,
