@@ -985,6 +985,28 @@ def collect_preamble_extras(preamble: str, acc: MergedPreambleExtras) -> None:
             i = arg_end
             continue
 
+        if cmd in ("newtcolorbox", "newenvironment"):
+            # \newtcolorbox[init]{name}[n][default]{options}
+            # \newenvironment{name}[n][default]{begin}{end}
+            j = cmd_end
+            try:
+                if cmd == "newtcolorbox":
+                    _, j = parse_optional_bracket_arg(clean, j)
+                env_name_raw, j = parse_braced_arg(clean, j)
+                _, j = parse_optional_bracket_arg(clean, j)
+                _, j = parse_optional_bracket_arg(clean, j)
+                _, arg_end = parse_braced_arg(clean, j)
+                if cmd == "newenvironment":
+                    _, arg_end = parse_braced_arg(clean, arg_end)
+            except ValueError:
+                i = cmd_end
+                continue
+            ekey = "env:" + env_name_raw.strip()
+            if env_name_raw.strip() and ekey not in acc.macros:
+                acc.macros[ekey] = clean[cmd_start:arg_end].strip()
+            i = arg_end
+            continue
+
         i = cmd_end
 
 
