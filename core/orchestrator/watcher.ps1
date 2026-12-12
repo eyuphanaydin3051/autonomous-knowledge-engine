@@ -1248,10 +1248,12 @@ function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
         return $null
     }
     $ctxFile = Join-Path $ScriptDir (".claude-yedek-ctx-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".json")
+    # Course of the job ("<COURSE> / file.pdf ...") lets the active exam course use the relaxed limits.
+    $jobCourse = if ($TargetDesc -match '^\s*([A-Za-z]+_\d+)\b') { $matches[1] } else { "" }
     $prevEap = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $raw = & $pyExe $gatePy check --config "$($Cfg.ConfigPath)" --ctx-out "$ctxFile" 2>$null
+        $raw = & $pyExe $gatePy check --config "$($Cfg.ConfigPath)" --course "$jobCourse" --ctx-out "$ctxFile" 2>$null
         $res = ($raw -join "`n") | ConvertFrom-Json
     } catch {
         $res = $null
@@ -2095,9 +2097,31 @@ function Get-FtsKnowledgeHint([string]$QueryText, [string]$CourseName) {
     }
 }
 
+function Get-ActiveExamCourse {
+    # models.claude_backup.sinav_modu {ders, bitis}: until `bitis` the exam course goes first in the queue.
+    if ($null -ne $script:ExamCourseCache) { return $script:ExamCourseCache }
+    $script:ExamCourseCache = ""
+    $gatePy = Join-Path $PSScriptRoot "claude_backup_gate.py"
+    $pyExe = Resolve-AkePythonExecutable
+    if ($pyExe -and (Test-Path -LiteralPath $gatePy)) {
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $ex = ((& $pyExe $gatePy exam --config "$($Cfg.ConfigPath)" 2>$null) -join "`n") | ConvertFrom-Json
+            if ($ex -and $ex.ders) {
+                $script:ExamCourseCache = [string]$ex.ders
+                Write-Log "[SINAV_MODU] $($ex.ders) sinav modu aktif ($($ex.bitis) tarihine kadar): kuyrukta one alinir, Claude Code yedegi esnek sinirlarla calisir."
+            }
+        } catch { } finally { $ErrorActionPreference = $prevEap }
+    }
+    return $script:ExamCourseCache
+}
+
 function Get-UrgentDeadlineCourses {
     $dlScript = Join-Path $PSScriptRoot "deadline_manager.py"
     $urgentCourses = @{}
+    $examCourse = Get-ActiveExamCourse
+    if ($examCourse) { $urgentCourses[$examCourse] = $true }
     if (-not (Test-Path -LiteralPath $dlScript)) { return $urgentCourses }
     try {
         $raw = & python $dlScript list --workspace "$RootDir" --state-dir "$ScriptDir" --urgent-hours 72 --json 2>$null

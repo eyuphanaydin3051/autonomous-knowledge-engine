@@ -8,6 +8,10 @@ same gate and booking so the watcher applies identical rules.
         -> prints {"allowed": bool, "reason": str}; when allowed, writes the booking context
     python claude_backup_gate.py book --config <config.yaml> --ctx <file>
         -> books the before/after `/usage` delta into the backup ledger, deletes <file>
+    python claude_backup_gate.py exam --config <config.yaml>
+        -> prints the active exam mode {"ders": ..., "bitis": ...} or {}
+
+`--course` on `check` lets the active exam course use the relaxed limits.
 """
 
 from __future__ import annotations
@@ -33,7 +37,8 @@ def _claude_exe_cfg() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("check", "book"))
+    parser.add_argument("action", choices=("check", "book", "exam"))
+    parser.add_argument("--course", default="")
     parser.add_argument("--config", default="")
     parser.add_argument("--ctx-out", default="")
     parser.add_argument("--ctx", default="")
@@ -43,10 +48,15 @@ def main() -> int:
 
     import action_router as ar  # noqa: E402
 
+    if args.action == "exam":
+        bk, _state = ar._backup_settings()
+        print(json.dumps(ar._active_exam_mode(bk), ensure_ascii=False))
+        return 0
+
     exe_cfg = _claude_exe_cfg()
     if args.action == "check":
         try:
-            allowed, reason, ctx = ar._claude_backup_gate(exe_cfg)
+            allowed, reason, ctx = ar._claude_backup_gate(exe_cfg, course=args.course)
         except Exception as exc:  # a broken gate must block, never allow
             allowed, reason, ctx = False, f"kapi hatasi: {exc}", {}
         if allowed and args.ctx_out:
