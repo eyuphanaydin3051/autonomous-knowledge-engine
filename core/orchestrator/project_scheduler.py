@@ -1,4 +1,4 @@
-"""Autonomous Claude Code Project Scheduler (ProjectLoop — INC-020).
+"""Autonomous Claude Code Project Scheduler (ProjectLoop — INC-020, stage chain INC-036).
 
 0-token hourly guard that scans `*/04_Proje/proje_kisitlari.json` (schema v2.0),
 checks live Claude Code `/usage` percentages (`Current session: N% used` and
@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime
@@ -56,7 +57,16 @@ def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(str(tmp), str(path))
+    # Drive sync / readers can hold the target briefly on Windows: retry instead of crashing
+    # after a job was already dispatched (INC-036).
+    for attempt in range(8):
+        try:
+            os.replace(str(tmp), str(path))
+            return
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(0.5)
 
 
 ROTATION_FILE_NAME = "proje-sira.json"
@@ -206,6 +216,52 @@ def _extract_primary_model(atanan_model: str, default_model: str) -> str:
     return default_model
 
 
+# --- Stage chain (INC-036) -------------------------------------------------
+# A phase may declare `asamalar`: an ordered list of stages, each with its own
+# exact `model`. The loop then dispatches ONE stage per job with that stage's
+# model (noFallback), records the dispatched model in the stage itself, and
+# closes the phase only after every stage is `tamamlandi`. Without `asamalar`
+# the old single-job behaviour is unchanged.
+
+def _status(obj: Dict[str, Any]) -> str:
+    return str(obj.get("durum") or "").strip().lower()
+
+
+def _phase_stages(phase: Dict[str, Any]) -> List[Dict[str, Any]]:
+    st = phase.get("asamalar")
+    if not isinstance(st, list):
+        return []
+    stages = [s for s in st if isinstance(s, dict)]
+    return sorted(stages, key=lambda s: int(s.get("no") or 0))
+
+
+def _next_stage(phase: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    for s in _phase_stages(phase):
+        if _status(s) != "tamamlandi":
+            return s
+    return None
+
+
+def _effective_phase_status(phase: Dict[str, Any]) -> str:
+    """A staged phase is only complete when all its stages are; an agent that marks
+    the phase `tamamlandi` early does not skip the remaining stages."""
+    durum = _status(phase)
+    if durum == "tamamlandi" and _phase_stages(phase) and _next_stage(phase) is not None:
+        return "aktif"
+    return durum
+
+
+def _stage_model(stage: Dict[str, Any]) -> str:
+    """Exact model of a stage, or "" (caller fails closed: no silent default).
+
+    Only a full model id is accepted (`agy:<cli-model>`, `claude:<model>[:<effort>]`
+    or a bare `gemini-...` id); a nickname such as "Argon" is rejected."""
+    raw = str(stage.get("model") or "").strip().lower()
+    if re.fullmatch(r"agy:[a-z0-9._-]+|claude:[a-z0-9._-]+(?::[a-z]+)?|gemini-[a-z0-9._-]+", raw):
+        return raw
+    return ""
+
+
 def _parse_iso_date(val: Any) -> Optional[date]:
     s = str(val or "").strip()
     if not s:
@@ -250,7 +306,7 @@ def _select_candidate_phase(
     if bool(kaldigi.get("aktif")) and kaldigi.get("faz_no") is not None:
         target_no = int(kaldigi.get("faz_no"))
         for f in fazlar_sorted:
-            if int(f.get("faz_no") or 0) == target_no and str(f.get("durum") or "").lower() != "tamamlandi":
+            if int(f.get("faz_no") or 0) == target_no and _effective_phase_status(f) != "tamamlandi":
                 return {
                     "mode": "resume",
                     "phase": f,
@@ -260,13 +316,13 @@ def _select_candidate_phase(
 
     # 2. Find first non-completed phase and verify prerequisites + budget/early-start
     for idx, f in enumerate(fazlar_sorted):
-        durum = str(f.get("durum") or "").strip().lower()
+        durum = _effective_phase_status(f)
         if durum == "tamamlandi":
             continue
         prior_incomplete = [
             int(pf.get("faz_no") or 0)
             for pf in fazlar_sorted[:idx]
-            if str(pf.get("durum") or "").strip().lower() != "tamamlandi"
+            if _effective_phase_status(pf) != "tamamlandi"
         ]
         if prior_incomplete:
             return None, f"onceki_faz_bitmedi:{prior_incomplete}"
@@ -361,27 +417,65 @@ def _dispatch_phase(
     mode: str,
     resume_note: str,
     session_id: Optional[str] = None,
+    stage: Optional[Dict[str, Any]] = None,
+    skill_path: str = "",
 ) -> Tuple[bool, str]:
     faz_no = phase.get("faz_no")
     baslik = str(phase.get("baslik") or f"Faz {faz_no}")
     ciktilar = phase.get("hedef_ciktilar") or []
+    if stage is not None and isinstance(stage.get("ciktilar"), list):
+        ciktilar = stage.get("ciktilar")
     ciktilar_txt = "\n".join(f"- {c}" for c in ciktilar) if isinstance(ciktilar, list) else ""
     rel_proj = str(proj_file.relative_to(root_dir)).replace("\\", "/")
 
     action_word = "KALDIGI YERDEN DEVAM ET" if mode == "resume" else "BASLAT VE TAMAMLA"
-    prompt = (
-        f"{course} Projesi — Faz {faz_no} ({baslik}) gorevini {action_word}.\n\n"
-        f"1. Once {proj_file} ve ayni klasordeki README.md / onceki faz dokumanlarini oku.\n"
-        f"2. `proje_kisitlari.json` icindeki tum ders materyali sadakati ve kota/sinir kurallarina %100 uy.\n"
-        + (f"3. Kaldigi yer notu: {resume_note}\n" if resume_note else "")
-        + (f"Hedef Ciktilar:\n{ciktilar_txt}\n\n" if ciktilar_txt else "\n")
-        + "Bitirdiginde `proje_kisitlari.json` icinde ilgili fazin `durum` alanini `tamamlandi` (yarida kaldiysa `kaldigi_yer.aktif=true` + ozet) olarak guncelle."
-    )
+    skill_line = f"1b. Zorunlu beceri: {skill_path} dosyasini oku.\n" if skill_path else ""
+    if stage is None:
+        prompt = (
+            f"{course} Projesi — Faz {faz_no} ({baslik}) gorevini {action_word}.\n\n"
+            f"1. Once {proj_file} ve ayni klasordeki README.md / onceki faz dokumanlarini oku.\n"
+            + skill_line
+            + f"2. `proje_kisitlari.json` icindeki tum ders materyali sadakati ve kota/sinir kurallarina %100 uy.\n"
+            + (f"3. Kaldigi yer notu: {resume_note}\n" if resume_note else "")
+            + (f"Hedef Ciktilar:\n{ciktilar_txt}\n\n" if ciktilar_txt else "\n")
+            + "Bitirdiginde `proje_kisitlari.json` icinde ilgili fazin `durum` alanini `tamamlandi` (yarida kaldiysa `kaldigi_yer.aktif=true` + ozet) olarak guncelle."
+        )
+    else:
+        stages = _phase_stages(phase)
+        s_no = int(stage.get("no") or 0)
+        s_ad = str(stage.get("ad") or f"Asama {s_no}")
+        onceki = [
+            f"- Asama {int(s.get('no') or 0)} ({s.get('ad')}): {s.get('baslatilan_model') or s.get('model')}"
+            f" ({str(s.get('baslatma_zamani') or '')[:10]})"
+            for s in stages
+            if int(s.get("no") or 0) < s_no
+        ]
+        prompt = (
+            f"{course} Projesi — Faz {faz_no} ({baslik}) — ASAMA {s_no}/{len(stages)}: {s_ad}. {action_word}.\n"
+            f"Bu isi calistiran model: {model}.\n\n"
+            "Bu iste YALNIZCA bu asamayi yap. Sonraki asamalara GECME: her asama ayri bir iste, "
+            "kendi atanmis modeliyle calisir (zamanlayici bunu mekanik olarak yonetir).\n\n"
+            f"1. Once {proj_file}, ayni klasordeki README.md ve onceki asama/faz ciktilarini oku.\n"
+            + skill_line.replace("dosyasini oku.", f"dosyasini oku ve yalniz 'ASAMA {s_no}' bolumunu uygula.")
+            + "2. `proje_kisitlari.json` icindeki tum ders materyali sadakati ve kota/sinir kurallarina %100 uy.\n"
+            + (f"3. Asama gorevi: {stage.get('gorev')}\n" if stage.get("gorev") else "")
+            + (f"4. Kaldigi yer notu: {resume_note}\n" if resume_note else "")
+            + (f"\nBu asamanin ciktilari:\n{ciktilar_txt}\n" if ciktilar_txt else "")
+            + (
+                "\nOnceki asamalarda kullanilan modeller (raporda AI kullanim beyani yaziliyorsa bunlari "
+                f"ve bu asamanin modelini ({model}) tam surum adlariyla, uydurmadan yaz):\n" + "\n".join(onceki) + "\n"
+                if onceki else ""
+            )
+            + f"\nBitirdiginde `proje_kisitlari.json` icinde faz {faz_no} -> `asamalar` listesinde no={s_no} olan "
+            "asamanin `durum` alanini `tamamlandi` yap ve `ozet` alanina 1-2 cumlelik sonuc yaz. "
+            "Fazin kendi `durum` alanina DOKUNMA (son asamadan sonra zamanlayici kapatir). "
+            f"Yarida kaldiysa `kaldigi_yer.aktif=true`, `kaldigi_yer.faz_no={faz_no}`, `kaldigi_yer.asama_no={s_no}` + ozet yaz."
+        )
 
     payload: Dict[str, Any] = {
         "course": course,
         "model": model,
-        "skill": f"{course.lower()}-proje-faz{faz_no}",
+        "skill": f"{course.lower()}-proje-faz{faz_no}" + (f"-asama{int(stage.get('no') or 0)}" if stage is not None else ""),
         "notifyTelegram": True,
         "noFallback": True,
         "targetFiles": [rel_proj],
@@ -519,12 +613,48 @@ def run_project_loop(
             continue
 
         phase = cand["phase"]
-        model = _extract_primary_model(str(phase.get("atanan_model") or ""), default_proj_model)
+        stage: Optional[Dict[str, Any]] = None
+        if _phase_stages(phase):
+            stage = _next_stage(phase)
+            if stage is None:
+                # Every stage done: close the phase mechanically (agents never close a staged phase).
+                if not dry_run:
+                    phase["durum"] = "tamamlandi"
+                    phase.setdefault("tamamlanma_tarihi", today.isoformat())
+                    kal = pdata.get("kaldigi_yer") if isinstance(pdata.get("kaldigi_yer"), dict) else None
+                    if kal is not None and kal.get("faz_no") is not None and int(kal.get("faz_no")) == int(phase.get("faz_no") or 0):
+                        kal["aktif"] = False
+                    _write_json(pf, pdata)
+                    _log_line(state_dir, f"[FAZ_KAPATILDI] {course} Faz {phase.get('faz_no')}: tum asamalar tamamlandi.")
+                decisions.append({"course": course, "status": "skipped", "reason": f"faz_{phase.get('faz_no')}_asamalar_bitti_kapatildi"})
+                continue
+            model = _stage_model(stage)
+            if not model:
+                decisions.append({
+                    "course": course,
+                    "status": "error",
+                    "reason": f"faz_{phase.get('faz_no')}_asama_{stage.get('no')}_modeli_tanimsiz:{stage.get('model')!r}",
+                })
+                continue
+            kal = pdata.get("kaldigi_yer") if isinstance(pdata.get("kaldigi_yer"), dict) else {}
+            same_stage = (
+                cand["mode"] == "resume"
+                and kal.get("asama_no") is not None
+                and int(kal.get("asama_no")) == int(stage.get("no") or 0)
+            )
+            if not same_stage:
+                # A session belongs to one stage/model; never carry it into another stage.
+                cand["session_id"] = None
+                if cand["mode"] == "resume":
+                    cand["resume_note"] = ""
+        else:
+            model = _extract_primary_model(str(phase.get("atanan_model") or ""), default_proj_model)
         if dry_run:
             decisions.append({
                 "course": course,
                 "status": "would_dispatch",
                 "faz_no": phase.get("faz_no"),
+                "asama_no": stage.get("no") if stage is not None else None,
                 "mode": cand["mode"],
                 "model": model,
                 "proj_used_week": proj_used_week,
@@ -544,25 +674,50 @@ def run_project_loop(
             mode=cand["mode"],
             resume_note=cand["resume_note"],
             session_id=cand.get("session_id"),
+            stage=stage,
+            skill_path=str(kisitlar.get("zorunlu_beceri") or ""),
         )
         if ok:
+            stage_tag = f" Asama {stage.get('no')} ({stage.get('ad')})" if stage is not None else ""
+            _log_line(state_dir, f"[BASLATILDI] {course} Faz {phase.get('faz_no')}{stage_tag} ({cand['mode']}) -> {detail}")
+        if ok and stage is not None:
+            # Record what was actually dispatched (noFallback: this is the model that runs).
+            # This, not the agent's own claim, is the source for the AI-use statement.
+            try:
+                fresh = _read_json(pf, None)
+                if isinstance(fresh, dict):
+                    for fz in fresh.get("fazlar") or []:
+                        if isinstance(fz, dict) and int(fz.get("faz_no") or 0) == int(phase.get("faz_no") or 0):
+                            if _status(fz) in ("bekliyor", ""):
+                                fz["durum"] = "aktif"
+                            for st in _phase_stages(fz):
+                                if int(st.get("no") or 0) == int(stage.get("no") or 0):
+                                    st["baslatilan_model"] = model
+                                    st["baslatma_zamani"] = datetime.now().isoformat(timespec="seconds")
+                                    st["is_kimligi"] = detail
+                    _write_json(pf, fresh)
+            except Exception as exc:
+                _log_line(state_dir, f"[KAYIT_HATASI] {course} asama kaydi yazilamadi: {exc!r}")
+        if ok:
             # Mark phase active & record pre-run weekly % for accurate delta settlement
-            tracker["pending_run"] = {
-                "course": course,
-                "faz_no": phase.get("faz_no"),
-                "model": model,
-                "pre_weekly_used_pct": week_used,
-                "started_at": datetime.now().isoformat(),
-            }
-            _write_json(tracker_path, tracker)
-            _record_rotation(state_dir, pf.parent.parent.name, phase.get("faz_no"))
-            _log_line(state_dir, f"[BASLATILDI] {course} Faz {phase.get('faz_no')} ({cand['mode']}) -> {detail}")
+            try:
+                tracker["pending_run"] = {
+                    "course": course,
+                    "faz_no": phase.get("faz_no"),
+                    "model": model,
+                    "pre_weekly_used_pct": week_used,
+                    "started_at": datetime.now().isoformat(),
+                }
+                _write_json(tracker_path, tracker)
+                _record_rotation(state_dir, pf.parent.parent.name, phase.get("faz_no"))
+            except Exception as exc:
+                _log_line(state_dir, f"[KAYIT_HATASI] {course} kota/sira kaydi yazilamadi: {exc!r}")
             try:
                 notifier.dispatch_notification(
                     config_path=str(cfg_p) if cfg_p.is_file() else None,
                     state_dir_override=str(state_dir),
                     event="project_loop_started",
-                    title=f"🚀 Otomatik Proje Başlatıldı ({course} Faz {phase.get('faz_no')})",
+                    title=f"🚀 Otomatik Proje Başlatıldı ({course} Faz {phase.get('faz_no')}{stage_tag})",
                     message=(
                         f"{phase.get('baslik')}\n"
                         f"Model: {model} | Claude 5s kalan: %{sess_rem} · Haftalık kalan: %{week_rem}\n"
