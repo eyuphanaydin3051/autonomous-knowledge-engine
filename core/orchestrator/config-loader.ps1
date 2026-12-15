@@ -15,14 +15,14 @@ function Resolve-AkeToolExecutable {
         if (Test-Path -LiteralPath $expanded) {
             return $expanded
         }
-        $cmdExplicit = Get-Command $expanded -ErrorAction SilentlyContinue
+        $cmdExplicit = Get-Command $expanded -ErrorAction Ignore
         if ($cmdExplicit) { return $cmdExplicit.Source }
         return $expanded
     }
 
     foreach ($cmdName in $CommandNames) {
         if ([string]::IsNullOrWhiteSpace($cmdName)) { continue }
-        $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
+        $cmd = Get-Command $cmdName -ErrorAction Ignore
         if ($cmd -and $cmd.Source) {
             return $cmd.Source
         }
@@ -44,7 +44,7 @@ function Resolve-AkeToolExecutable {
 
 function Resolve-AkePythonExecutable {
     foreach ($cmdName in @("python", "python3")) {
-        $cmds = @(Get-Command $cmdName -All -ErrorAction SilentlyContinue)
+        $cmds = @(Get-Command $cmdName -All -ErrorAction Ignore)
         foreach ($c in $cmds) {
             if (-not $c -or -not $c.Source) { continue }
             if ($c.Source -match "\\Microsoft\\WindowsApps\\python[^\\]*\.exe$") { continue }
@@ -54,7 +54,7 @@ function Resolve-AkePythonExecutable {
         }
     }
 
-    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+    $pyLauncher = Get-Command py -ErrorAction Ignore
     if ($pyLauncher -and $pyLauncher.Source) {
         try {
             $detected = & $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null
