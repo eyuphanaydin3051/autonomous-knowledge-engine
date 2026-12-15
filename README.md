@@ -75,6 +75,7 @@ AKE drives two isolated CLI engines so their quotas never drain each other:
 4. **Strict phase order:** a phase starts only when every earlier phase is `tamamlandi`. Planned dates are deadlines, not locks: a phase whose `planlanan_baslangic` is in the future still starts right away (`start_early`); the only limits are the project's weekly share (`claude_proje_butce_esigi_yuzde`) and the global 5h/weekly floors. `erken_baslatma_engeli` is ignored, and the progress watchdog stops a run only when the project's remaining weekly share is spent (not the per-phase `claude_butce_payi_yuzde` estimate). `kaldigi_yer.aktif: true` resumes the interrupted phase with `claude --resume`.
 5. **Round-robin across projects:** one phase per project per turn. After a phase is dispatched for a project, the next scan starts with the following project, so phases alternate (project A phase, project B phase, A, B, ...) instead of finishing one project before touching the next. The last dispatched project is kept in `<STATE_DIR>/proje-sira.json` (`son_baslatilan_ders`).
 6. **Dispatch:** project jobs run under a progress watchdog (`_ProjectJobWatchdog`): first check after 15 min, then every 10 min (`scheduler.project_watch_first_check_sec` / `project_watch_interval_sec`), stopping on idle transcript, repeated tool calls, tool-error streaks, phase-budget overrun or a full 5-hour window; inconclusive cases are judged by a cheap agy model (`project_watch_judge_models`, default Hydrogen); absolute ceiling `project_job_hard_cap_sec` (default 3 h), decisions in `proje-bekci.log`. Homework jobs keep a fixed 900 s. On timeout the Claude session id is recovered from the live `.jsonl` transcript and saved in `kaldigi_yer` with the running phase, so the next run resumes with `claude --resume`. Phases are sent to `POST /api/actions/dispatch-agent` (falls back to the local `audit_api` if the panel is offline) with Telegram notifications on start, skip and completion.
+7. **Stage chain:** a phase may list `asamalar` (`no`, `ad`, `model`, `durum`, optional `gorev` / `ciktilar`). Each turn dispatches only the first unfinished stage, as its own job with that stage's exact model (`noFallback`); the prompt limits the job to that stage and lists the models earlier stages really ran. `model` must be a full id (`agy:<cli-model>` or `claude:<model>:<effort>`); a nickname such as a model-family name is rejected and the stage is not started. The dispatched model, time and job id are written into the stage (`baslatilan_model`, `baslatma_zamani`, `is_kimligi`), which is the source for any AI-use statement. A staged phase counts as done only when every stage is `tamamlandi`; the scheduler then closes the phase itself. Phases without `asamalar` run as one job, as before.
 
 `proje_kisitlari.json` (schema 2.0) essentials:
 
@@ -85,7 +86,12 @@ AKE drives two isolated CLI engines so their quotas never drain each other:
   "kaldigi_yer": { "aktif": false, "faz_no": 2, "claude_session_id": null, "siradaki_alt_gorev": "..." },
   "fazlar": [
     { "faz_no": 1, "durum": "tamamlandi", "planlanan_baslangic": "2026-01-01", "claude_butce_payi_yuzde": 4, "atanan_model": "claude:opus:medium" },
-    { "faz_no": 2, "durum": "bekliyor", "planlanan_baslangic": "2026-01-08", "claude_butce_payi_yuzde": 6 }
+    { "faz_no": 2, "durum": "bekliyor", "planlanan_baslangic": "2026-01-08", "claude_butce_payi_yuzde": 6,
+      "asamalar": [
+        { "no": 1, "ad": "plan", "model": "agy:<analysis-model>", "durum": "bekliyor" },
+        { "no": 2, "ad": "spreadsheet", "model": "agy:<spreadsheet-model>", "durum": "bekliyor" },
+        { "no": 3, "ad": "report", "model": "agy:<report-model>", "durum": "bekliyor" }
+      ] }
   ]
 }
 ```
@@ -101,6 +107,7 @@ Course IDs, course-specific skill routing and institution words live in the priv
 | `workspace.json → courses` | Dashboard course list, Telegram course pickers (`_profile_courses()`) |
 | `workspace.json → course_skill_rules` | Telegram skill routing: `[{ "course": "XX_101", "skill": "...", "keywords": ["rapor"], "match_digits": false }]` (first match wins) |
 | `terminology-rules.json → skip_paren_words` | Extra parenthetical words ignored by `terminology_verifier.py` |
+| `terminology-rules.json → proper_nouns` | Extra proper names that keep their capital letter mid-sentence (replacements otherwise follow the case of the replaced text) |
 | `AKE_CONFIG`, `AKE_WORKSPACE_ROOT` env | Set by `bot.py` from `--config`; used for workspace paths in prompts and restart scripts |
 
 ---
