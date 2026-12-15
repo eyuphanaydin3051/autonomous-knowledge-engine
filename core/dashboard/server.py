@@ -897,8 +897,11 @@ def build_projects_payload() -> Dict[str, Any]:
         cap_pct = int(kisitlar.get("claude_proje_butce_esigi_yuzde") or 50)
         used_pct = int((proj_usage.get(course) or {}).get("weekly_used_pct") or 0) if isinstance(proj_usage.get(course), dict) else 0
         running = False
+        running_job_id = ""
         try:
-            running = bool(_ps._is_course_in_queue(SCRIPTS_DIR, course))
+            rj = _ps._running_project_job(SCRIPTS_DIR, course)
+            running_job_id = str((rj or {}).get("jobId") or "")
+            running = bool(rj) or bool(_ps._is_course_in_queue(SCRIPTS_DIR, course))
         except Exception:
             pass
 
@@ -913,7 +916,7 @@ def build_projects_payload() -> Dict[str, Any]:
                     "no": s.get("no"),
                     "name": s.get("ad") or "",
                     "model": s.get("model") or "",
-                    "status": _ps._status(s) or "bekliyor",
+                    "status": "calisiyor" if (running_job_id and job_id == running_job_id) else (_ps._status(s) or "bekliyor"),
                     "dispatchedModel": s.get("baslatilan_model") or "",
                     "startedAt": s.get("baslatma_zamani") or "",
                     "jobId": job_id,
@@ -957,7 +960,7 @@ def build_projects_payload() -> Dict[str, Any]:
                 "mode": cand.get("mode"),
             }
             if running:
-                blockers.append("Bu ders için çalışan bir iş var (kuyrukta).")
+                blockers.append(f"Bu ders için çalışan bir iş var{(' (' + running_job_id + ')') if running_job_id else ' (kuyrukta)'}.")
             if used_pct >= cap_pct:
                 blockers.append(f"Ders haftalık payı dolu (%{used_pct} / %{cap_pct}).")
             sr = claude.get("session_remaining_pct")

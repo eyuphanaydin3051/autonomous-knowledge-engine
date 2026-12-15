@@ -2202,6 +2202,34 @@ def _run_dispatched_agent_worker(
                 pass
 
 
+def _run_project_job_with_marker(**kw: Any) -> None:
+    """Run a dispatched job; a project job leaves `.calisan-proje-<course>.json` while it runs
+    so ProjectLoop and the panel can see it (the queue item is cleared by the watcher)."""
+    marker: Optional[Path] = None
+    if kw.get("project_file") is not None:
+        marker = Path(kw["state_dir"]) / f".calisan-proje-{kw.get('course')}.json"
+        try:
+            marker.write_text(
+                json.dumps({
+                    "jobId": kw.get("job_id"),
+                    "course": kw.get("course"),
+                    "pid": os.getpid(),
+                    "startedAt": datetime.now().isoformat(timespec="seconds"),
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            marker = None
+    try:
+        _run_dispatched_agent_worker(**kw)
+    finally:
+        if marker is not None:
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+
+
 def dispatch_agent_job(
     root_dir: Path,
     state_dir: Path,
@@ -2326,7 +2354,7 @@ def dispatch_agent_job(
     execute_now = bool(body.get("execute", True))
     if execute_now:
         worker = threading.Thread(
-            target=_run_dispatched_agent_worker,
+            target=_run_project_job_with_marker,
             kwargs={
                 "job_id": job_id,
                 "root_dir": root_res,

@@ -414,6 +414,57 @@ def _prune_stale_project_queue_entries(state_dir: Path, dry_run: bool = False) -
     return removed
 
 
+RUNNING_MARKER_PREFIX = ".calisan-proje-"
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+            return False
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
+
+
+def _running_project_job(state_dir: Path, course: str) -> Optional[Dict[str, Any]]:
+    """The project job the dashboard is running for this course, or None.
+
+    The dispatch worker writes `.calisan-proje-<course>.json` (jobId, pid of the dashboard).
+    The queue alone is not proof: the watcher clears AgentDispatch queue items while the
+    job still runs. The marker is stale once the job's report exists or the pid is gone."""
+    mf = state_dir / f"{RUNNING_MARKER_PREFIX}{course}.json"
+    m = _read_json(mf, None)
+    if not isinstance(m, dict):
+        return None
+    job_id = str(m.get("jobId") or "")
+    try:
+        pid = int(m.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if (job_id and (state_dir / f"agent-dispatch-{job_id}.md").is_file()) or not _pid_alive(pid):
+        try:
+            mf.unlink()
+        except OSError:
+            pass
+        return None
+    return m
+
+
 def _is_course_in_queue(state_dir: Path, course: str) -> bool:
     q = _read_json(state_dir / "oncelik-kuyrugu.json", [])
     if isinstance(q, dict):
@@ -623,6 +674,14 @@ def run_project_loop(
         if (not dry_run) and _is_course_in_queue(state_dir, course):
             decisions.append({"course": course, "status": "skipped", "reason": "kuyrukta_zaten_var"})
             continue
+        running_job = _running_project_job(state_dir, course)
+        if running_job is not None:
+            decisions.append({
+                "course": course,
+                "status": "skipped",
+                "reason": f"calisan_is_var:{running_job.get('jobId')}",
+            })
+            continue
 
         kisitlar = pdata.get("kisitlar") if isinstance(pdata.get("kisitlar"), dict) else {}
         cap_pct = int(kisitlar.get("claude_proje_butce_esigi_yuzde") or 50)
@@ -742,6 +801,7 @@ def run_project_loop(
                                 fz["durum"] = "aktif"
                             for st in _phase_stages(fz):
                                 if int(st.get("no") or 0) == int(stage.get("no") or 0):
+                                    st["durum"] = "devam_ediyor"
                                     st["baslatilan_model"] = model
                                     st["baslatma_zamani"] = datetime.now().isoformat(timespec="seconds")
                                     st["is_kimligi"] = detail

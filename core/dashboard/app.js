@@ -157,7 +157,9 @@
   function projStatusBadge(st) {
     const s = String(st || '').toLowerCase();
     if (s === 'tamamlandi') return '<span class="badge badge-green">✅ Tamamlandı</span>';
-    if (s === 'aktif' || s === 'devam_ediyor') return '<span class="badge badge-blue">🔄 Aktif</span>';
+    if (s === 'calisiyor') return '<span class="badge badge-blue">⚙️ Çalışıyor</span>';
+    if (s === 'devam_ediyor') return '<span class="badge badge-blue">🔄 Devam ediyor</span>';
+    if (s === 'aktif') return '<span class="badge badge-blue">🔄 Aktif</span>';
     if (s === 'bekliyor') return '<span class="badge badge-muted">⏳ Bekliyor</span>';
     if (s === 'foy_bekleniyor') return '<span class="badge badge-yellow">📄 Föy bekleniyor</span>';
     return `<span class="badge badge-muted">${pe(st || '—')}</span>`;
