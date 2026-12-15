@@ -462,6 +462,62 @@ function Assert-SyncStableOrRecord([string]$CourseName, [System.IO.FileInfo]$Fil
     return $false
 }
 
+function Get-ClassOverride([System.IO.FileInfo]$FileInfo) {
+    # siniflandirma-kapisi.py'nin (Hydrogen / kullanici karari) yazdigi tur: "Odev" | "DersNotu" | $null
+    try {
+        $ovPath = Join-Path $ScriptDir "siniflandirma-override.json"
+        if (-not (Test-Path -LiteralPath $ovPath)) { return $null }
+        $rel = $FileInfo.FullName.Substring($RootDir.Length).TrimStart('\')
+        $course = ($rel -split '\\')[0]
+        $ov = Get-Content -LiteralPath $ovPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $key = "$course|$($FileInfo.Name.ToLower())"
+        $val = $ov.PSObject.Properties[$key]
+        if ($val) { return [string]$val.Value }
+    } catch { }
+    return $null
+}
+
+function Test-IsHomeworkFile([System.IO.FileInfo]$FileInfo) {
+    $ov = Get-ClassOverride $FileInfo
+    if ($ov) { return ($ov -eq "Odev") }
+    return (($FileInfo.BaseName -match $HomeworkPattern) -and ($FileInfo.BaseName -notmatch $ProjectSkipPattern))
+}
+
+function Test-IsTopicFile([System.IO.FileInfo]$FileInfo) {
+    $ov = Get-ClassOverride $FileInfo
+    if ($ov) { return ($ov -eq "DersNotu") }
+    return (($FileInfo.BaseName -notmatch $HomeworkPattern) -and ($FileInfo.BaseName -notmatch $ProjectSkipPattern))
+}
+
+function Invoke-ClassificationGate([int]$MaxHydrogen = 4) {
+    # Yeni ham dosyalari islenmeden once siniflandirir (0-token sinyaller + Hydrogen hakem).
+    if ($DryRun) { return }
+    $gate = Join-Path $RootDir ".agent\scripts\siniflandirma-kapisi.py"
+    if (-not (Test-Path -LiteralPath $gate)) { return }
+    try {
+        $raw = & python $gate aday --root "$RootDir" --state "$ScriptDir" --limit $MaxHydrogen 2>$null
+        $res = ($raw -join "`n") | ConvertFrom-Json
+        foreach ($l in @($res.loglar)) { if ($l) { Write-Log $l } }
+        foreach ($b in @($res.bildirimler)) { if ($b) { Send-AkeNotification -Config $Cfg -EventType $b.olay -Title $b.baslik -Message $b.mesaj } }
+        $asked = 0
+        foreach ($job in @($res.hydrogen)) {
+            if (-not $job) { continue }
+            if (Test-PauseRequested) { break }
+            $script:CurrentTelemetrySkill = "siniflandirma"
+            try { [void](Invoke-HydrogenLowAgy $job.prompt $job.etiket 6) } finally { $script:CurrentTelemetrySkill = "" }
+            $asked++
+        }
+        if ($asked -gt 0 -or @($res.hydrogen).Count -eq 0) {
+            $raw2 = & python $gate karar --root "$RootDir" --state "$ScriptDir" 2>$null
+            $res2 = ($raw2 -join "`n") | ConvertFrom-Json
+            foreach ($l in @($res2.loglar)) { if ($l) { Write-Log $l } }
+            foreach ($b in @($res2.bildirimler)) { if ($b) { Send-AkeNotification -Config $Cfg -EventType $b.olay -Title $b.baslik -Message $b.mesaj } }
+        }
+    } catch {
+        Write-Log "[SINIFLANDIRMA_UYARI] Siniflandirma kapisi hatasi: $($_.Exception.Message)"
+    }
+}
+
 function Get-RawFiles([string]$CourseName) {
     $pendingRoot = Join-Path $RootDir "$CourseName\00_Ham_Materyaller\Islenmeyi_Bekleyenler"
     if (-not (Test-Path -LiteralPath $pendingRoot)) {
@@ -1595,8 +1651,10 @@ KURAL:
 - issue_type == BARE_TR, REPEAT_PARENTHETICAL veya REVERSE_PARENTHETICAL: Terim ihlaliyse is_term: true, action: "replace" ve replacement alanina cumledeki Turkce eke tam uyumlu Ingilizce ifadeyi yaz (orn. "ileri elemede" -> "forward elimination'da", "ileri eleme" -> "forward elimination", "Tek Cozum (Unique Solution)" -> "Unique Solution").
 - issue_type == CODE_FONT: Normal duzyazi teknik teriminde backtick/\texttt varsa is_term: true, action: "replace", replacement olarak duz metin halini yaz (orn. "forward elimination").
 
+BELIRSIZLIK: Bir kayitta kural tam oturmuyorsa veya kararindan emin degilsen yine en iyi tahminini yaz, ama o kayda "uncertain": true ve "note": "<kisa gerekce>" ekle. Bu kayit dosyaya UYGULANMAZ; daha guclu bir modele ikinci gorus icin gider. Emin oldugun kayitlarda bu iki alani hic yazma. Gereksiz isaretleme yapma; yalnizca gercekten yoruma acik kayitlarda kullan. Supheni duz metin olarak yazma, cunku duz metin okunmaz; yalnizca bu alanlar dikkate alinir.
+
 Cikti formati (yalnizca JSON dizisi, baska metin yazma):
-[{"id":"T0001","is_term":true,"canonical_en":"forward elimination","action":"replace","replacement":"forward elimination'da"}]
+[{"id":"T0001","is_term":true,"canonical_en":"forward elimination","action":"replace","replacement":"forward elimination'da"},{"id":"T0002","is_term":false,"canonical_en":"","action":"ignore","replacement":"","uncertain":true,"note":"ters parantez bicimi, kural net degil"}]
 "@
 
         $okMicro = Invoke-TerminologyMicroAgy $microPrompt "Terminoloji Mikro Karar (PID$PID-P$batchNum/$totalBatches)" 10
@@ -1657,25 +1715,103 @@ Cikti formati (yalnizca JSON dizisi, baska metin yazma):
     $applyJsonLine = ($applyOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
     if ($applyJsonLine) {
         $applyRes = $applyJsonLine | ConvertFrom-Json
-        Write-Log "[TERMINOLOJI_UYGULANDI] Duzeltme: $($applyRes.total_replacements) | Degisen dosya: $($applyRes.modified_files.Count) | Yeni kural: $($applyRes.added_rules_count) | Yok sayilan: $($applyRes.added_ignores_count)"
-        foreach ($modTex in @($applyRes.modified_tex_files)) {
-            if ([string]::IsNullOrWhiteSpace($modTex)) { continue }
-            $okPdf = Compile-LatexZeroToken $modTex "Terminoloji PDF Guncelleme"
-            if ($okPdf) {
-                $tfInfo = Get-Item -LiteralPath $modTex
-                $srcPdf = Join-Path $tfInfo.DirectoryName ($tfInfo.BaseName + ".pdf")
-                $courseRoot = Split-Path (Split-Path $tfInfo.DirectoryName -Parent) -Parent
-                foreach ($pdfSub in @("03_LaTeX_Kaynaklari\PDF\Konu_Anlatimlari", "03_LaTeX_Kaynaklari\PDF\Odev_ve_Projeler")) {
-                    $destPdf = Join-Path $courseRoot (Join-Path $pdfSub ($tfInfo.BaseName + ".pdf"))
-                    if (Test-Path -LiteralPath $destPdf) {
-                        Copy-Item -LiteralPath $srcPdf -Destination $destPdf -Force -ErrorAction SilentlyContinue
-                        Remove-Item -LiteralPath $srcPdf -Force -ErrorAction SilentlyContinue
-                        break
-                    }
-                }
+        Write-Log "[TERMINOLOJI_UYGULANDI] Duzeltme: $($applyRes.total_replacements) | Degisen dosya: $($applyRes.modified_files.Count) | Yeni kural: $($applyRes.added_rules_count) | Yok sayilan: $($applyRes.added_ignores_count) | Belirsiz(beklemede): $($applyRes.held_uncertain_count)"
+        Publish-TerminologyTexPdfs @($applyRes.modified_tex_files) "Terminoloji PDF Guncelleme"
+        $script:LiveSummary = "Terminoloji denetimi tamamlandı: $($applyRes.total_replacements) düzeltme ($($applyRes.modified_files.Count) dosya), +$($applyRes.added_rules_count) yeni kural."
+    }
+    return $true
+}
+
+function Publish-TerminologyTexPdfs([string[]]$TexFiles, [string]$TargetDesc = "Terminoloji PDF Guncelleme") {
+    foreach ($modTex in @($TexFiles)) {
+        if ([string]::IsNullOrWhiteSpace($modTex)) { continue }
+        $okPdf = Compile-LatexZeroToken $modTex $TargetDesc
+        if (-not $okPdf) { continue }
+        $tfInfo = Get-Item -LiteralPath $modTex
+        $srcPdf = Join-Path $tfInfo.DirectoryName ($tfInfo.BaseName + ".pdf")
+        $courseRoot = Split-Path (Split-Path $tfInfo.DirectoryName -Parent) -Parent
+        foreach ($pdfSub in @("03_LaTeX_Kaynaklari\PDF\Konu_Anlatimlari", "03_LaTeX_Kaynaklari\PDF\Odev_ve_Projeler")) {
+            $destPdf = Join-Path $courseRoot (Join-Path $pdfSub ($tfInfo.BaseName + ".pdf"))
+            if (Test-Path -LiteralPath $destPdf) {
+                Copy-Item -LiteralPath $srcPdf -Destination $destPdf -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $srcPdf -Force -ErrorAction SilentlyContinue
+                break
             }
         }
-        $script:LiveSummary = "Terminoloji denetimi tamamlandı: $($applyRes.total_replacements) düzeltme ($($applyRes.modified_files.Count) dosya), +$($applyRes.added_rules_count) yeni kural."
+    }
+}
+
+# Uncertain terminology decisions (held by the micro pass) get a second opinion from the stronger
+# audit chain (models.audit_primary/audit_fallbacks). Still-uncertain ones become "human" and the user
+# is notified once per new batch; nothing uncertain is ever written to course files.
+function Run-TerminologySecondOpinion {
+    if (-not (Test-Path -LiteralPath $TermVerifierPy)) { return $false }
+    $inPath  = Join-Path $ScriptDir "terminology-review-in.json"
+    $decPath = Join-Path $ScriptDir "terminology-review-decisions.json"
+    if (Test-Path -LiteralPath $decPath) { Remove-Item -LiteralPath $decPath -Force -ErrorAction SilentlyContinue }
+
+    $rpOut = & python $TermVerifierPy review-plan --state $TermStateFile --out $inPath --status pending --max-items 40 2>&1
+    $rpLine = ($rpOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
+    if (($LASTEXITCODE -ne 0) -or (-not $rpLine)) {
+        Write-Log "[TERMINOLOJI_IKINCI_GORUS_HATA] review-plan hatasi: $($rpOut -join ' ')"
+        return $false
+    }
+    $rpRes = $rpLine | ConvertFrom-Json
+    if ([int]$rpRes.items_count -eq 0) {
+        Remove-Item -LiteralPath $inPath -Force -ErrorAction SilentlyContinue
+        return $true
+    }
+    if (Test-PauseRequested) { return $false }
+    Write-Log "[TERMINOLOJI_IKINCI_GORUS] $($rpRes.items_count) belirsiz karar guclu modele gonderiliyor."
+
+    $sPrompt = @"
+Sen kidemli bir universite Makina Muhendisligi terminoloji denetcisisin. Daha hafif bir model asagidaki kayitlarda karar verememis ("uncertain") ve bunlar dosyalara UYGULANMAMIS. Senin kararin dogrudan uygulanacak.
+KESIN KURAL: HICBIR ders dosyasi OKUMA, klasor tarama veya terminal komutu calistirma. YALNIZCA '$inPath' dosyasini oku ve kararlarini YALNIZCA '$decPath' dosyasina write_file ile saf JSON dizisi olarak yaz.
+
+TERMINOLOJI KURALI:
+- Muhendislik yontem, algoritma, denklem veya teknik terim adlari Turkceye cevrilmez; metinde Ingilizce kalir.
+- Belgede ilk geciste yalnizca 'English Term (kisa Turkce karsilik)' bicimine izin verilir.
+- Ters bicim ('Turkce terim (English)') veya ciplak Turkce terim ihlaldir; duzeltmede Turkce eki koru (orn. "ileri elemede" -> "forward elimination'da").
+- Gundelik sozcukler (orn. "duzlem", "kesit" tek basina genel anlamdaysa) terim degildir.
+
+Her kayitta: sentence, matched_phrase, issue_type, ilk modelin tahmini (first_guess) ve notlari (notes) var. Alanlar:
+- NEW_CANDIDATE: gercek terimse is_term: true, canonical_en, action: "keep_first_parenthetical", replacement: "". Degilse is_term: false, action: "ignore".
+- BARE_TR / REPEAT_PARENTHETICAL / REVERSE_PARENTHETICAL / CODE_FONT: ihlalse is_term: true, action: "replace", replacement: matched_phrase'in yerine gececek tam metin. Ihlal degilse action: "ignore".
+- Sen de gercekten karar veremiyorsan (baglam yetersiz, iki okuma da makul) "uncertain": true ve "note": "<kullaniciya sorulacak net soru>" ekle; bu kayit kullaniciya sorulur. Bunu yalnizca son care olarak kullan.
+
+Cikti formati (yalnizca JSON dizisi):
+[{"id":"R0001","is_term":true,"canonical_en":"forward elimination","action":"replace","replacement":"forward elimination'da"}]
+"@
+
+    $okS = Invoke-AuditBrainAgy $sPrompt "Terminoloji Ikinci Gorus (PID$PID)"
+    Remove-Item -LiteralPath $inPath -Force -ErrorAction SilentlyContinue
+    if ((-not $okS) -or (-not (Test-Path -LiteralPath $decPath))) {
+        Write-Log "[TERMINOLOJI_IKINCI_GORUS_UYARI] Ikinci gorus karari alinamadi; kayitlar beklemede kaldi."
+        return $false
+    }
+
+    $dateTag = Get-Date -Format "yyyy-MM-dd"
+    $soReport = Join-Path $ScriptDir "terminoloji-ikinci-gorus-$dateTag.md"
+    $raOut = & python $TermVerifierPy review-apply --rules $TermRulesFile --state $TermStateFile --decisions $decPath `
+        --stage second_opinion --model "$($Cfg.Models.AuditPrimary)" --report $soReport 2>&1
+    Remove-Item -LiteralPath $decPath -Force -ErrorAction SilentlyContinue
+    $raLine = ($raOut | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1)
+    if (($LASTEXITCODE -ne 0) -or (-not $raLine)) {
+        Write-Log "[TERMINOLOJI_IKINCI_GORUS_HATA] review-apply hatasi: $($raOut -join ' ')"
+        return $false
+    }
+    $raRes = $raLine | ConvertFrom-Json
+    Write-Log "[TERMINOLOJI_IKINCI_GORUS_OK] Cozulen: $($raRes.resolved) | Duzeltme: $($raRes.total_replacements) | Kullaniciya kalan(yeni): $($raRes.escalated_to_human) | Acik toplam: $($raRes.human_open_count)"
+    Publish-TerminologyTexPdfs @($raRes.modified_tex_files) "Terminoloji Ikinci Gorus PDF"
+
+    if ([int]$raRes.escalated_to_human -gt 0) {
+        $lines = @()
+        foreach ($h in @($raRes.human_open | Select-Object -First 8)) {
+            $lastNote = if (@($h.notes).Count) { @($h.notes)[-1] } else { "" }
+            $lines += "$($h.rid): '$($h.matched_phrase)' ($($h.rel_path):$($h.line)) $lastNote"
+        }
+        $msg = "Iki model de emin olamadigi $($raRes.escalated_to_human) terminoloji kaydi senin kararini bekliyor (acik toplam: $($raRes.human_open_count)). Dosyalara dokunulmadi.`n" + ($lines -join "`n") + "`nKuyruk: .agent/scripts/terminology-review.json"
+        Send-AkeNotification -Config $Cfg -EventType "terminology_review" -Title "Terminoloji: Karar Bekleyen Kayitlar" -Message $msg
     }
     return $true
 }
@@ -2594,6 +2730,7 @@ function Sync-RawMaterialFolders {
         }
     }
 
+    Invoke-ClassificationGate 4
     Sync-MarkItDownCache 8
     Sync-KnowledgeIndex
     Save-FileStatuses
@@ -2682,8 +2819,7 @@ function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
             $incomplete = Get-IncompleteMarkdownList $c "01_Konu_Anlatimlari"
             $pending = @(Get-RawFiles $c | Where-Object {
                 ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
-                ($_.BaseName -notmatch $HomeworkPattern) -and
-                ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                (Test-IsTopicFile $_) -and
                 (-not (Has-CompletedPdf $c $_.BaseName))
             })
             if (($incomplete.Count -eq 0) -and ($pending.Count -eq 0)) { continue }
@@ -3051,6 +3187,7 @@ function Run-DailyAudit {
     if (-not $isTargetedRun -and -not (Test-PauseRequested)) {
         Write-Log "[GECE_TERMINOLOJI] Denetlenmemis dosyalar icin otomatik terminoloji denetimi baslatiliyor..."
         [void](Run-TerminologyAudit -OnlyUnaudited $true)
+        [void](Run-TerminologySecondOpinion)
         [void](Run-MechanicalAuditVerification)
     }
 
@@ -3330,7 +3467,7 @@ function Update-PriorityQueue([int]$Minutes) {
             $isUrgentDl = $urgentCourses.ContainsKey($c)
             $isUrgent   = $isPinned -or $isUrgentTg -or $isUrgentDl
             $isFresh    = ($f.CreationTime -ge $cutoff) -or ($f.LastWriteTime -ge $cutoff) -or $prevNewMap.ContainsKey($key)
-            $isOdev     = ($f.BaseName -match $HomeworkPattern) -or ($f.BaseName -match $ProjectSkipPattern)
+            $isOdev     = (-not (Test-IsTopicFile $f))
             $tier = if ($isFresh -and (-not $isOdev)) { "1_Yeni_Konu" }
                     elseif ($isFresh -and $isOdev)    { "2_Yeni_Odev" }
                     elseif (-not $isOdev)             { "3_Eski_Konu" }
@@ -3395,7 +3532,7 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
         }
 
         foreach ($target in $newFiles) {
-            if (($target.BaseName -notmatch $HomeworkPattern) -and ($target.BaseName -notmatch $ProjectSkipPattern)) {
+            if (Test-IsTopicFile $target) {
                 $q += [PSCustomObject]@{ Kind = "Topic"; Course = $c; File = $target }
             }
         }
@@ -3477,8 +3614,7 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
             ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
             (($_.CreationTime -ge $cutoff) -or ($_.LastWriteTime -ge $cutoff) -or ($priorityNames -contains $_.Name)) -and
             (-not (Has-CompletedPdf $c $_.BaseName)) -and
-            ($_.BaseName -match $HomeworkPattern) -and
-            ($_.BaseName -notmatch $ProjectSkipPattern)
+            (Test-IsHomeworkFile $_)
         } | Sort-Object `
             @{ Expression = { if ($qSettings.Deferred -contains "$c|$($_.Name)") { 2 } elseif (($qSettings.Pinned -contains "$c|$($_.Name)") -or ($qSettings.UrgentTelegram -contains "$c|$($_.Name)")) { 0 } else { 1 } } },
             @{ Expression = { $_.LastWriteTime }; Descending = $true }
@@ -3577,7 +3713,7 @@ function Invoke-DryRunSimulation {
 
                 $isDup = Is-RawFileProcessed $c $f
                 $isSol = ($f.BaseName -match $SolutionPattern)
-                $isHw  = ($f.BaseName -match $HomeworkPattern) -or ($f.BaseName -match $ProjectSkipPattern)
+                $isHw  = (-not (Test-IsTopicFile $f))
                 $isFresh = ($f.CreationTime -ge $cutoff) -or ($f.LastWriteTime -ge $cutoff)
                 $isUrgent = ($qSettings.Pinned -contains $key) -or ($qSettings.UrgentTelegram -contains $key) -or $urgentCourses.ContainsKey($c)
                 $lane = if ($isUrgent -or ($isFresh -and (-not $isHw)) -or ($f.BaseName -match "(?i)(formula|sheet|ozet|summary|cheatsheet)")) { "FastLane" } else { "HeavyLane" }
@@ -3717,8 +3853,7 @@ try {
                         if (Test-PauseRequested) { break }
                         $hwPending = @(Get-RawFiles $c | Where-Object {
                             ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
-                            ($_.BaseName -match $HomeworkPattern) -and
-                            ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                            (Test-IsHomeworkFile $_) -and
                             (-not (Has-CompletedPdf $c $_.BaseName))
                         })
                         if ($hwPending.Count -gt 0) {
@@ -3761,6 +3896,7 @@ try {
         $explicitTermTargets = @(Resolve-NormalizedTargetFiles $TargetFiles)
         $onlyUnauditedFlag = ($explicitTermTargets.Count -eq 0)
         [void](Run-TerminologyAudit -OnlyUnaudited $onlyUnauditedFlag -ExplicitFiles $explicitTermTargets -CourseFilter $Course)
+        if (-not (Test-PauseRequested)) { [void](Run-TerminologySecondOpinion) }
         if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
             $script:LiveSummary = "Terminoloji denetimi (TerminologyAudit) tamamlandı."
         }
@@ -3828,8 +3964,7 @@ try {
                         if (Test-PauseRequested) { break }
                         $hwPending = @(Get-RawFiles $c | Where-Object {
                             ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
-                            ($_.BaseName -match $HomeworkPattern) -and
-                            ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                            (Test-IsHomeworkFile $_) -and
                             (-not (Has-CompletedPdf $c $_.BaseName))
                         })
                         if ($hwPending.Count -gt 0) {
@@ -3884,8 +4019,7 @@ try {
                 if (Test-PauseRequested) { break }
                 $hwPending = @(Get-RawFiles $c | Where-Object {
                     ($qSettings.Removed -notcontains "$c|$($_.Name)") -and
-                    ($_.BaseName -match $HomeworkPattern) -and
-                    ($_.BaseName -notmatch $ProjectSkipPattern) -and
+                    (Test-IsHomeworkFile $_) -and
                     (-not (Has-CompletedPdf $c $_.BaseName))
                 })
                 if ($hwPending.Count -gt 0) {

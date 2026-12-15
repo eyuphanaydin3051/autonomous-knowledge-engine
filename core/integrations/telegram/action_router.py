@@ -290,6 +290,8 @@ _KIND_SHORT = {
 _ACTION_SHORT = {
     "approve": "ok",
     "change_course": "crs",
+    "change_type": "cty",
+    "set_type": "sty",
     "set_course": "sc",
     "retry": "ret",
     "reject": "rej",
@@ -1284,6 +1286,37 @@ def _claude_side_status(state_p: Optional[Path], ws_p: Optional[Path]) -> Dict[s
     return out
 
 
+def _agy_usage_durum_lines(usage_result: Optional[Dict[str, Any]], now_dt: Optional[datetime] = None) -> List[str]:
+    """Compact one-line-per-group agy quota summary for /durum (0-token `agy usage`)."""
+    if not isinstance(usage_result, dict):
+        return []
+    if not usage_result.get("ok"):
+        return [f"• Kota: okunamadı ({str(usage_result.get('error') or '?')[:80]})"]
+    now_local = (now_dt.astimezone() if (now_dt and now_dt.tzinfo) else datetime.now().astimezone())
+    out: List[str] = []
+    for grp in usage_result.get("groups") or []:
+        low_g = str(grp.get("name") or "").lower()
+        gname = "Gemini" if "gemini" in low_g else ("Claude/GPT" if ("claude" in low_g or "gpt" in low_g) else (str(grp.get("name") or "Modeller")))
+        parts: List[str] = []
+        worst = 100
+        for b in grp.get("buckets") or []:
+            win = str(b.get("window") or "").lower()
+            label = "haftalık" if win == "weekly" else ("5s" if win == "5h" else (str(b.get("name") or "limit")))
+            if b.get("disabled"):
+                parts.append(f"{label} devre dışı")
+                continue
+            pct = int(round(max(0.0, min(1.0, float(b.get("remaining_fraction") or 0.0))) * 100))
+            worst = min(worst, pct)
+            txt = f"{label} %{pct}"
+            reset = _format_reset_local(b.get("reset_time"), now_local)
+            if reset and pct < 100:
+                txt += f" (↻ {reset.split(' (')[0]})"
+            parts.append(txt)
+        dot = "🟢" if worst >= 50 else ("🟡" if worst >= 20 else "🔴")
+        out.append(f"• {dot} {gname}: " + (" · ".join(parts) if parts else "veri yok"))
+    return out
+
+
 def _format_durum(payload: Dict[str, Any], offline: bool = False) -> str:
     lock = payload.get("lock") if isinstance(payload.get("lock"), dict) else {}
     quota = payload.get("quota") if isinstance(payload.get("quota"), dict) else {}
@@ -1310,7 +1343,10 @@ def _format_durum(payload: Dict[str, Any], offline: bool = False) -> str:
         "",
         "🔷 agy (ödev, not, LaTeX, gece)",
         f"• Çalışan süreç: {len(procs)}",
-        f"• Kota durumu: {quota_txt}",
+        f"• İzleyici kota kilidi: {quota_txt}",
+    ]
+    lines += _agy_usage_durum_lines(payload.get("agyUsage"))
+    lines += [
         f"• Kuyruk: {len(queue_items)} öğe",
         f"• Onay bekleyen — Staging: {payload.get('stagingPendingCount', 0)}, İnceleme: {payload.get('reviewPendingCount', 0)}, Karantina: {payload.get('quarantineCount', 0)}",
     ]
@@ -2535,6 +2571,7 @@ def handle_command(
         ok, _code, data, _err = _http_json("GET", f"{base_url}/api/status", timeout=timeout)
         if ok and isinstance(data, dict):
             data["claude"] = _claude_side_status(state_p, ws_p)
+            data["agyUsage"] = fetch_agy_usage()
             txt = _format_durum(data, offline=False)
             return {
                 "ok": True,
@@ -2565,6 +2602,7 @@ def handle_command(
                 "quarantineCount": len(quarantine_items),
                 "sessions": list(reversed(sessions[-5:])),
                 "claude": _claude_side_status(state_p, ws_p),
+                "agyUsage": fetch_agy_usage(),
             }
             txt = _format_durum(local_payload, offline=True)
             return {
@@ -2819,7 +2857,7 @@ def _decode_callback_data(callback_data: str) -> Tuple[str, str, str, Optional[s
     action = _ACTION_LONG.get(raw_action, raw_action)
 
     course: Optional[str] = None
-    if action == "set_course" and len(parts) == 4:
+    if action in ("set_course", "set_type") and len(parts) == 4:
         course = parts[2].strip()
         raw_item = parts[3].strip()
     else:
@@ -2840,6 +2878,17 @@ def build_approval_buttons(kind: str, item_id: str) -> List[List[Dict[str, str]]
     clean_id = str(item_id or "").strip()
     if not clean_id:
         raise ValueError("item_id must be non-empty.")
+
+    if norm_kind == "review":
+        rows = build_approval_buttons("staging", clean_id)
+        for row in rows:
+            for btn in row:
+                btn["callback_data"] = _encode_callback_data("review", _decode_callback_data(btn["callback_data"])[1], clean_id)
+        rows.insert(1, [{
+            "text": "🏷️ Türü Seç",
+            "callback_data": _encode_callback_data("review", "change_type", clean_id),
+        }])
+        return rows
 
     if norm_kind in ("staging", "review", "quarantine"):
         return [
@@ -3099,7 +3148,38 @@ def handle_callback(
             }
 
     elif kind == "review":
-        if action == "change_course":
+        if action == "change_type":
+            tur_etiket = (
+                ("Odev", "📝 Ödev"), ("DersNotu", "📘 Ders notu"), ("ProjeBelgesi", "📁 Proje belgesi"),
+                ("Feedback", "💬 Feedback"), ("Cozum", "✅ Çözüm"), ("Diger", "🗑️ Diğer"),
+            )
+            buttons_t: List[List[Dict[str, str]]] = []
+            for tur_kod, tur_lbl in tur_etiket:
+                cb_str = f"r:sty:{tur_kod}:{item_id}"
+                if len(cb_str.encode("utf-8")) > 64:
+                    ref_token = "ref_" + hashlib.sha1(item_id.encode("utf-8")).hexdigest()[:12]
+                    with _CALLBACK_REF_LOCK:
+                        _CALLBACK_REF_MAP[ref_token] = item_id
+                    cb_str = f"r:sty:{tur_kod}:{ref_token}"
+                buttons_t.append([{"text": tur_lbl, "callback_data": cb_str}])
+            msg = f"🏷️ '{item_id}' hangi tür dosya? (Karar kaydedilir; benzer adlı dosyalar bir daha sorulmaz.)"
+            return {
+                "ok": True,
+                "kind": kind,
+                "action": action,
+                "item_id": item_id,
+                "buttons": buttons_t,
+                "text": msg,
+                "message": msg,
+            }
+        if action == "set_type":
+            chosen_type = str(cb_course or "").strip()
+            real_course = _lookup_review_course(base_url, item_id, timeout)
+            endpoint = "/api/review/approve"
+            payload = {"action": "approve", "fileName": item_id, "tur": chosen_type}
+            if real_course:
+                payload["course"] = real_course
+        elif action == "change_course":
             courses = _fetch_courses(base_url, timeout)
             buttons: List[List[Dict[str, str]]] = []
             for c_name in courses[:8]:
@@ -3122,7 +3202,7 @@ def handle_callback(
                 "text": msg,
                 "message": msg,
             }
-        if action == "retry":
+        elif action == "retry":
             endpoint = "/api/queue/reorder"
             payload = {"action": "rescan"}
         elif action in ("approve", "set_course"):

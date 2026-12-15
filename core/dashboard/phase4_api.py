@@ -706,6 +706,43 @@ def approve_or_discard_review(
     if course is None:
         return 400, {"ok": False, "message": f"Geçersiz veya boş ders adı: {raw_course or '(boş)'}"}
 
+    chosen_type = str(body.get("tur") or "").strip()
+    if chosen_type:
+        # Siniflandirma kapisi (siniflandirma-kapisi.py) karari uygular: dosya FastLane'e
+        # atilmaz, aksi halde kapi calismadan dosya adina gore islenebilir.
+        if chosen_type not in ("Odev", "DersNotu", "ProjeBelgesi", "Feedback", "Cozum", "Diger"):
+            return 400, {"ok": False, "message": f"Geçersiz tür: {chosen_type}"}
+        user_path = state_dir / "siniflandirma-kullanici.json"
+        try:
+            secimler = json.loads(user_path.read_text(encoding="utf-8-sig")) if user_path.is_file() else {}
+            if not isinstance(secimler, dict):
+                secimler = {}
+        except Exception:
+            secimler = {}
+        secimler[f"{course}|{target.name.lower()}"] = chosen_type
+        _write_json_atomic(user_path, secimler)
+        _update_triage_log(
+            triage_path,
+            root_dir,
+            target,
+            file_size,
+            {
+                "needs_review": False,
+                "Status": "TypeChosen",
+                "Course": course,
+                "chosenType": chosen_type,
+                "updated_at": _utc_now_iso(),
+            },
+        )
+        return 200, {
+            "ok": True,
+            "action": "approve",
+            "course": course,
+            "tur": chosen_type,
+            "fileName": target.name,
+            "message": f"Tür kaydedildi: {course}/{target.name} → {chosen_type}. İzleyici bir sonraki turda uygular ve kuralı öğrenir.",
+        }
+
     dest_dir = (root_dir / course / "00_Ham_Materyaller" / "Islenmeyi_Bekleyenler").resolve()
     if not _is_inside(root_dir, dest_dir):
         return 400, {"ok": False, "message": "Geçersiz hedef dizin."}
