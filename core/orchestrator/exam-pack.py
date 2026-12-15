@@ -1375,7 +1375,28 @@ def cmd_build(args: argparse.Namespace) -> int:
 
         sliced_body = slice_active_file_body(block, raw_text, active_idx)
         escaped_chap = escape_latex_outside_math(block.chapter_title)
-        chapter_sections.append(f"\\chapter{{{escaped_chap}}}\n\n{sliced_body}")
+        is_formula_sheet = r"\newtcolorbox{fsbox}" in preamble
+        if is_formula_sheet:
+            chapter_sections.append(
+                "\\newgeometry{left=0.8cm,right=0.8cm,top=0.75cm,bottom=0.9cm,footskip=0.4cm}\n"
+                "\\begingroup\n"
+                "\\makeatletter\n"
+                "\\def\\@makechapterhead#1{\\noindent{\\large\\bfseries\\thechapter.\\ #1}\\par\\vspace{2pt}\\hrule\\vspace{3pt}}\n"
+                "\\renewcommand\\section{\\@startsection{section}{1}{\\z@}{4pt \\@plus 1pt \\@minus 1pt}{2pt \\@plus 1pt}{\\normalfont\\normalsize\\bfseries}}\n"
+                "\\makeatother\n"
+                "\\setlength{\\parindent}{0pt}\n"
+                "\\setlength{\\parskip}{0.15em}\n"
+                "\\setlength{\\columnsep}{0.35cm}\n"
+                "\\setlength{\\abovedisplayskip}{2pt}\n"
+                "\\setlength{\\belowdisplayskip}{2pt}\n"
+                "\\setlength{\\abovedisplayshortskip}{1pt}\n"
+                "\\setlength{\\belowdisplayshortskip}{1pt}\n"
+                f"\\chapter{{{escaped_chap}}}\n\n{sliced_body}\n"
+                "\\endgroup\n"
+                "\\restoregeometry"
+            )
+        else:
+            chapter_sections.append(f"\\chapter{{{escaped_chap}}}\n\n{sliced_body}")
 
     merged_preamble = render_merged_preamble(
         plan.paket_basligi, plan.ders, preamble_acc
