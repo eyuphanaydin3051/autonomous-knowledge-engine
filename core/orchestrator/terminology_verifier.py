@@ -274,20 +274,81 @@ def _extract_sentence(line: str, start: int, end: int) -> str:
     return snippet
 
 
-def _match_case_style(source: str, target: str) -> str:
-    """Preserve basic capitalization style of source phrase when replacing."""
+# Proper names that keep their capital letter even mid-sentence ("Airy stress function",
+# "Hooke's law"). Profile-specific additions come from `proper_nouns` in terminology-rules.json.
+_PROPER_NOUNS = {
+    "airy", "prandtl", "hooke", "saint", "venant", "saint-venant", "mohr", "poisson", "young",
+    "euler", "lagrange", "laplace", "fourier", "newton", "gauss", "jacobi", "jacobian", "hessian",
+    "cholesky", "taylor", "simpson", "runge", "kutta", "runge-kutta", "castigliano", "maxwell",
+    "betti", "rayleigh", "ritz", "galerkin", "kirchhoff", "bernoulli", "timoshenko", "tresca",
+    "mises", "von", "coulomb", "reynolds", "nusselt", "prandtl", "fick", "carnot", "rankine",
+    "kelvin", "celsius", "pascal", "joule", "watt", "ohm", "laplacian", "seidel", "jordan",
+    "lu", "qr", "excel", "matlab", "python",
+}
+
+
+def _is_proper_word(word: str, extra: Optional[set] = None) -> bool:
+    core = re.sub(r"['’]s$", "", word.strip("()[]{}.,;:"))
+    if not core:
+        return False
+    low = core.lower()
+    if low in _PROPER_NOUNS or (extra and low in extra):
+        return True
+    if any(part.lower() in _PROPER_NOUNS for part in core.split("-")):
+        return True
+    letters = [c for c in core if c.isalpha()]
+    # Acronyms / symbols with internal capitals or digits (LU, QR, CCW, GRG, pH, R2) keep their case
+    if len(letters) >= 2 and sum(c.isupper() for c in letters) >= 2:
+        return True
+    return any(c.isdigit() for c in core)
+
+
+def _match_case_style(source: str, target: str, proper: Optional[set] = None) -> str:
+    """Follow the capitalization of the replaced Turkish text, not the stored rule.
+
+    Rules are often stored Title Case ("Shear Flow", "Web"); inserted mid-sentence they
+    must read "shear flow" / "web". Proper names and acronyms keep their case.
+    - Source ALL CAPS            -> target ALL CAPS
+    - Source Title Case (>1 word, heading style) -> target Title Case
+    - Otherwise: first word capital only if the source started with a capital
+      (sentence start); every other ordinary word lowercase.
+    """
     if not source or not target:
         return target
     if source.isupper() and len(source) > 1:
         return target.upper()
     words = source.split()
     if len(words) > 1 and all(w[0].isupper() for w in words if w and w[0].isalpha()):
-        # Title Case if source was Title Case and target has no custom internal caps
-        if target == target.lower():
-            return " ".join(w[:1].upper() + w[1:] for w in target.split())
-    if source[0].isupper() and target[0].islower():
-        return target[0].upper() + target[1:]
-    return target
+        return " ".join(w if _is_proper_word(w, proper) else w[:1].upper() + w[1:] for w in target.split(" "))
+    out = []
+    for i, w in enumerate(target.split(" ")):
+        if not w or _is_proper_word(w, proper):
+            out.append(w)
+        elif i == 0 and source[0].isupper():
+            out.append(w[:1].upper() + w[1:])
+        elif w[1:] == w[1:].lower():
+            out.append(w[:1].lower() + w[1:])  # ordinary capitalized word -> lowercase
+        else:
+            out.append(w)  # internal capitals (e.g. "MacCormack"): leave as is
+    return " ".join(out)
+
+
+def _inflection_suffix(matched: str, banned_variants: Sequence[str]) -> str:
+    """Return the Turkish case suffix carried by `matched` beyond its base banned form.
+
+    Banned lists accumulate inflected variants ("gövde", "gövdeye", "kayma akışının").
+    Replacing an inflected variant with the bare English term drops the suffix
+    ("gövdeye aktarılır" -> "web aktarılır"). If `matched` is longer than the shortest
+    banned variant it starts with, the remainder is the suffix ("ye", "nın").
+    """
+    m_low = _tr_lower(matched.strip())
+    best = ""
+    for b in banned_variants:
+        b_low = _tr_lower(str(b).strip())
+        if b_low and m_low != b_low and m_low.startswith(b_low):
+            if not best or len(b_low) < len(best):
+                best = b_low
+    return m_low[len(best):] if best else ""
 
 
 def _strip_code_font(matched: str) -> str:
@@ -457,6 +518,7 @@ def scan_files(
         is_tex = fp.suffix.lower() == ".tex"
         course_rules, ignores = _load_rules_for_course(rules_data, course)
         compiled_rules = _compile_rule_patterns(course_rules)
+        proper_extra = {str(x).strip().lower() for x in (rules_data.get("proper_nouns") or []) if str(x).strip()}
         known_tr_lower = set()
         for r in course_rules:
             for b in r.get("banned_tr", []) or []:
@@ -555,8 +617,17 @@ def scan_files(
                     # 1) Exact unsuffixed BARE_TR match from active_rules
                     # 2) Active-rule REVERSE_PARENTHETICAL (e.g. "Tek Çözüm (Unique Solution)")
                     banned_low_set = {_tr_lower(b) for b in cr["banned_tr"]}
-                    if issue_type == "BARE_TR" and _tr_lower(matched_text.strip()) in banned_low_set:
-                        repl = _match_case_style(matched_text.strip(), en_term)
+                    # An inflected variant ("gövdeye", "kayma akışının") carries a case suffix the
+                    # bare English term would drop; such matches go to the LLM, which writes
+                    # "web'e" / "shear flow'un". Same for "gövdeye (web)" reverse parentheticals.
+                    tr_part = matched_text.split("(", 1)[0] if issue_type == "REVERSE_PARENTHETICAL" else matched_text
+                    inflected = bool(_inflection_suffix(tr_part, cr["banned_tr"]))
+                    if inflected:
+                        q_obj["inflected"] = True
+                        queue_items.append(q_obj)
+                        _enqueue_for_llm(q_obj)
+                    elif issue_type == "BARE_TR" and _tr_lower(matched_text.strip()) in banned_low_set:
+                        repl = _match_case_style(matched_text.strip(), en_term, proper_extra)
                         q_obj["auto_mode"] = "0-token-exact-rule"
                         queue_items.append(q_obj)
                         auto_decisions.append({
@@ -569,7 +640,7 @@ def scan_files(
                             "rule_reason": "exact_active_rule_match",
                         })
                     elif issue_type == "REVERSE_PARENTHETICAL":
-                        paren_en = _extract_paren_en(matched_text) or en_term
+                        paren_en = _match_case_style(tr_part.strip(), _extract_paren_en(matched_text) or en_term, proper_extra)
                         q_obj["auto_mode"] = "0-token-reverse-rule"
                         queue_items.append(q_obj)
                         auto_decisions.append({
@@ -795,6 +866,178 @@ def _parse_decisions_json(path: Path) -> List[Dict[str, Any]]:
     return []
 
 
+# --- Uncertain-decision review queue (terminology-review.json) -----------------------------
+# status: "pending" (waiting for a stronger model's second opinion)
+#         "human"   (second opinion also uncertain -> the user decides)
+#         "resolved"(applied by the second opinion or by the user)
+_REVIEW_ITEM_KEYS = (
+    "id", "file", "rel_path", "course", "section", "line", "start", "end",
+    "issue_type", "matched_phrase", "suggested_en", "sentence",
+)
+
+
+def _is_truthy(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("true", "1", "yes", "evet")
+
+
+def _review_path(state_path: Path) -> Path:
+    return state_path.parent / "terminology-review.json"
+
+
+def _review_key(item: Dict[str, Any]) -> str:
+    return f"{str(item.get('rel_path', '')).lower()}|{item.get('line')}|{item.get('start')}|{_tr_lower(str(item.get('matched_phrase', '')))}"
+
+
+def _load_review(state_path: Path) -> Dict[str, Any]:
+    data = _read_json(_review_path(state_path), {"updated_at": None, "next_rid": 1, "entries": []})
+    if not isinstance(data.get("entries"), list):
+        data["entries"] = []
+    data.setdefault("next_rid", len(data["entries"]) + 1)
+    return data
+
+
+def _add_to_review_queue(state_path: Path, held: List[Dict[str, Any]], now_iso: str) -> int:
+    data = _load_review(state_path)
+    open_keys = {_review_key(e.get("item") or {}) for e in data["entries"] if e.get("status") != "resolved"}
+    added = 0
+    for h in held:
+        key = _review_key(h["item"])
+        if key in open_keys:
+            continue
+        open_keys.add(key)
+        data["entries"].append({
+            "rid": f"R{int(data['next_rid']):04d}",
+            "status": "pending",
+            "added_at": now_iso,
+            "item": h["item"],
+            "first_guess": h["first_guess"],
+            "notes": [h["note"]] if h.get("note") else [],
+        })
+        data["next_rid"] = int(data["next_rid"]) + 1
+        added += 1
+    # Keep resolved history bounded
+    resolved = [e for e in data["entries"] if e.get("status") == "resolved"]
+    if len(resolved) > 500:
+        drop = {id(e) for e in resolved[: len(resolved) - 500]}
+        data["entries"] = [e for e in data["entries"] if id(e) not in drop]
+    data["updated_at"] = now_iso
+    _write_json_atomic(_review_path(state_path), data)
+    return added
+
+
+def build_review_plan(state_path: Path, out_in_path: Path, status: str = "pending", max_items: int = 40) -> Dict[str, Any]:
+    """Write compact payload of open review entries (for the second-opinion model)."""
+    data = _load_review(state_path)
+    picked = [e for e in data["entries"] if e.get("status") == status][:max_items]
+    payload = []
+    for e in picked:
+        it, fg = e.get("item") or {}, e.get("first_guess") or {}
+        payload.append({
+            "id": e["rid"],
+            "course": it.get("course"),
+            "section": it.get("section"),
+            "issue_type": it.get("issue_type"),
+            "matched_phrase": it.get("matched_phrase"),
+            "suggested_en": it.get("suggested_en"),
+            "sentence": it.get("sentence"),
+            "first_guess": {k: fg.get(k) for k in ("is_term", "action", "canonical_en", "replacement")},
+            "notes": e.get("notes") or [],
+        })
+    _write_json_atomic(out_in_path, payload)
+    counts: Dict[str, int] = {}
+    for e in data["entries"]:
+        counts[str(e.get("status"))] = counts.get(str(e.get("status")), 0) + 1
+    return {"ok": True, "items_count": len(payload), "status_counts": counts, "in_path": str(out_in_path)}
+
+
+def apply_review_decisions(
+    rules_path: Path,
+    state_path: Path,
+    decisions_path: Path,
+    stage: str,
+    model_name: str,
+    report_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Apply second-opinion (stage='second_opinion') or user (stage='human') decisions to review entries.
+
+    Confident decisions are applied through apply_decisions(); a decision still marked uncertain moves the
+    entry from pending -> human (second opinion) or stays human (user skipped it)."""
+    data = _load_review(state_path)
+    by_rid = {e["rid"]: e for e in data["entries"] if e.get("status") in ("pending", "human")}
+    decisions = _parse_decisions_json(decisions_path) if decisions_path.is_file() else []
+    now_iso = _now_iso()
+
+    to_apply_items: List[Dict[str, Any]] = []
+    to_apply_decs: List[Dict[str, Any]] = []
+    escalated: List[Dict[str, Any]] = []
+    for dec in decisions:
+        rid = str(dec.get("id", "")).strip()
+        entry = by_rid.get(rid)
+        if entry is None:
+            continue
+        note = str(dec.get("note") or "").strip()
+        if note:
+            entry.setdefault("notes", []).append(f"{model_name}: {note}")
+        if _is_truthy(dec.get("uncertain")):
+            if stage == "second_opinion" and entry.get("status") == "pending":
+                entry["status"] = "human"
+                entry["escalated_at"] = now_iso
+                entry["second_guess"] = {k: dec.get(k) for k in ("is_term", "action", "canonical_en", "replacement")}
+                escalated.append(entry)
+            continue
+        item = dict(entry.get("item") or {})
+        item["id"] = rid
+        to_apply_items.append(item)
+        clean = {k: v for k, v in dec.items() if k not in ("uncertain", "note")}
+        clean["id"] = rid
+        clean["source"] = f"{model_name} ({stage})"
+        to_apply_decs.append(clean)
+        entry["status"] = "resolved"
+        entry["resolved_at"] = now_iso
+        entry["resolved_by"] = f"{model_name} ({stage})"
+        entry["final"] = {k: dec.get(k) for k in ("is_term", "action", "canonical_en", "replacement")}
+
+    apply_res: Dict[str, Any] = {"total_replacements": 0, "modified_files": [], "modified_tex_files": [],
+                                 "added_rules_count": 0, "added_ignores_count": 0}
+    if to_apply_items:
+        tmp_dir = state_path.parent
+        tmp_queue = tmp_dir / "terminology-review-queue.tmp.json"
+        tmp_dec = tmp_dir / "terminology-review-dec.tmp.json"
+        _write_json_atomic(tmp_queue, {"items": to_apply_items, "auto_decisions": [], "scanned_files": []})
+        _write_json_atomic(tmp_dec, to_apply_decs)
+        try:
+            apply_res = apply_decisions(rules_path, state_path, tmp_queue, tmp_dec, report_path, model_name)
+        finally:
+            for p in (tmp_queue, tmp_dec):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+    data["updated_at"] = now_iso
+    _write_json_atomic(_review_path(state_path), data)
+    human_open = [e for e in data["entries"] if e.get("status") == "human"]
+    return {
+        "ok": True,
+        "stage": stage,
+        "resolved": len(to_apply_items),
+        "escalated_to_human": len(escalated),
+        "human_open_count": len(human_open),
+        "human_open": [
+            {"rid": e["rid"], "rel_path": (e.get("item") or {}).get("rel_path"), "line": (e.get("item") or {}).get("line"),
+             "matched_phrase": (e.get("item") or {}).get("matched_phrase"), "notes": e.get("notes") or []}
+            for e in human_open[:20]
+        ],
+        "total_replacements": apply_res.get("total_replacements", 0),
+        "modified_files": apply_res.get("modified_files", []),
+        "modified_tex_files": apply_res.get("modified_tex_files", []),
+        "added_rules_count": apply_res.get("added_rules_count", 0),
+        "added_ignores_count": apply_res.get("added_ignores_count", 0),
+    }
+
+
 def apply_decisions(
     rules_path: Path,
     state_path: Path,
@@ -833,10 +1076,12 @@ def apply_decisions(
 
     added_rules: List[str] = []
     added_ignores: List[str] = []
+    held_items: List[Dict[str, Any]] = []
     edits_by_file: Dict[str, List[Tuple[int, int, int, str, str, str]]] = {}
     report_rows: List[Dict[str, Any]] = []
 
     course_rules_map = rules_data.setdefault("course_rules", {})
+    proper_extra_all = {str(x).strip().lower() for x in (rules_data.get("proper_nouns") or []) if str(x).strip()}
     ignore_list = rules_data.setdefault("ignore_phrases", [])
     ignore_lower = {_tr_lower(str(x).strip()) for x in ignore_list}
 
@@ -852,6 +1097,33 @@ def apply_decisions(
         matched_phrase = str(item.get("matched_phrase") or "").strip()
         course = str(item.get("course") or "Genel")
         issue_type = str(item.get("issue_type") or "")
+
+        # 0) Uncertain decision: change nothing (no rule, no ignore, no edit); hold it for a second opinion.
+        if _is_truthy(dec.get("uncertain")):
+            held_items.append({
+                "item": {k: item.get(k) for k in _REVIEW_ITEM_KEYS},
+                "first_guess": {
+                    "is_term": is_term,
+                    "action": action,
+                    "canonical_en": canonical_en,
+                    "replacement": replacement,
+                    "source": str(dec.get("source") or model_name),
+                },
+                "note": str(dec.get("note") or "").strip(),
+            })
+            report_rows.append({
+                "id": item_id,
+                "rel_path": item["rel_path"],
+                "line": item["line"],
+                "issue_type": issue_type,
+                "matched": matched_phrase,
+                "is_term": is_term,
+                "action": "held_uncertain",
+                "replacement": "",
+                "canonical_en": canonical_en,
+                "source": str(dec.get("source") or model_name),
+            })
+            continue
 
         # 1) Update dictionary rules or ignore list
         if is_term and canonical_en and matched_phrase and issue_type != "CODE_FONT":
@@ -899,6 +1171,11 @@ def apply_decisions(
                 added_ignores.append(ign_key)
 
         # 2) Queue surgical text replacement (never replace NEW_CANDIDATE first-pass definition)
+        if action == "replace" and replacement and issue_type in ("BARE_TR", "REVERSE_PARENTHETICAL", "REPEAT_PARENTHETICAL"):
+            # LLM and rule replacements follow the case of the Turkish text they replace
+            # ("gövdede" -> "web'de", not "Web'de"; "Kayma akışı" at sentence start -> "Shear flow").
+            src_tr = matched_phrase.split("(", 1)[0].strip() if "(" in matched_phrase else matched_phrase
+            replacement = _match_case_style(src_tr, replacement, proper_extra_all)
         if action == "replace" and replacement and issue_type != "NEW_CANDIDATE":
             fpath = str(item["file"])
             edits_by_file.setdefault(fpath, []).append((
@@ -1049,6 +1326,8 @@ def apply_decisions(
         existing_mech["updated_at"] = now_iso
         _write_json_atomic(mech_log_path, existing_mech)
 
+    held_new = _add_to_review_queue(state_path, held_items, now_iso) if held_items else 0
+
     if report_path is not None:
         mech_cnt = len(mechanical_audit_entries)
         llm_cnt = sum(1 for r in report_rows if r.get("source") != "0-token-mechanical")
@@ -1062,8 +1341,21 @@ def apply_decisions(
             f"- **LLM Karar Sayısı (Tekilleştirilmiş + Yayılan):** {llm_cnt}",
             f"- **Sözlüğe Eklenen Yeni Kural:** {len(added_rules)}",
             f"- **Yok Sayılanlara Eklenen:** {len(added_ignores)}",
+            f"- **Belirsiz, Uygulanmayıp Beklemeye Alınan:** {len(held_items)} *(kuyruk: `terminology-review.json`, ikinci görüşe gider)*",
             "",
         ]
+        if held_items:
+            rep_lines.append("## Belirsiz Kararlar (Uygulanmadı, İkinci Görüş Bekliyor)")
+            rep_lines.append("| Dosya | Satır | Tür | Eşleşen | İlk tahmin | Not |")
+            rep_lines.append("| :--- | :---: | :--- | :--- | :--- | :--- |")
+            for h in held_items:
+                it, fg = h["item"], h["first_guess"]
+                guess = fg["action"] + (f" → {fg['replacement']}" if fg["replacement"] else "")
+                rep_lines.append(
+                    f"| `{it.get('rel_path')}` | {it.get('line')} | `{it.get('issue_type')}` "
+                    f"| `{it.get('matched_phrase')}` | `{guess}` | {h['note'] or '-'} |"
+                )
+            rep_lines.append("")
         if added_rules:
             rep_lines.append("## Sözlüğe Eklenen Yeni Terim Kuralları")
             for ar in added_rules:
@@ -1091,6 +1383,8 @@ def apply_decisions(
         "modified_tex_files": modified_tex_files,
         "added_rules_count": len(added_rules),
         "added_ignores_count": len(added_ignores),
+        "held_uncertain_count": len(held_items),
+        "held_new_in_queue": held_new,
         "mechanical_log_path": str(mech_log_path),
         "report_path": str(report_path) if report_path else "",
     }
@@ -1386,8 +1680,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_va.add_argument("--plan", required=True)
     p_va.add_argument("--decisions", required=True)
 
+    p_rp = sub.add_parser("review-plan", help="Write open uncertain decisions (pending/human) as a compact JSON payload")
+    p_rp.add_argument("--state", required=True)
+    p_rp.add_argument("--out", required=True)
+    p_rp.add_argument("--status", default="pending", choices=["pending", "human"])
+    p_rp.add_argument("--max-items", type=int, default=40)
+
+    p_ra = sub.add_parser("review-apply", help="Apply second-opinion or user decisions to the uncertain-decision queue")
+    p_ra.add_argument("--rules", required=True)
+    p_ra.add_argument("--state", required=True)
+    p_ra.add_argument("--decisions", required=True)
+    p_ra.add_argument("--stage", default="second_opinion", choices=["second_opinion", "human"])
+    p_ra.add_argument("--model", default="second-opinion")
+    p_ra.add_argument("--report", default="")
+
     args = parser.parse_args(argv)
-    if args.cmd == "scan":
+    if args.cmd == "review-plan":
+        res = build_review_plan(Path(args.state), Path(args.out), args.status, args.max_items)
+    elif args.cmd == "review-apply":
+        res = apply_review_decisions(
+            rules_path=Path(args.rules),
+            state_path=Path(args.state),
+            decisions_path=Path(args.decisions),
+            stage=args.stage,
+            model_name=args.model,
+            report_path=Path(args.report) if args.report else None,
+        )
+    elif args.cmd == "scan":
         res = scan_files(
             workspace=Path(args.workspace),
             rules_path=Path(args.rules),
