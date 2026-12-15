@@ -1430,7 +1430,7 @@ def _run_post_pdf_audit_stage(
     audit_fb_list = (
         [str(x).strip() for x in audit_fbs if str(x).strip()]
         if isinstance(audit_fbs, list) and audit_fbs
-        else ["claude-sonnet-5-5-high", "claude-opus-5-5-medium"]
+        else ["gemini-4-hydrogen-high", "claude:sonnet:medium"]
     )
     audit_chain = [audit_primary] + [m for m in audit_fb_list if m != audit_primary]
 
@@ -2250,7 +2250,7 @@ def dispatch_agent_job(
     fb_list = (
         [str(x).strip() for x in fallbacks if str(x).strip()]
         if isinstance(fallbacks, list) and fallbacks
-        else ["claude-sonnet-5-5-high", "claude-opus-5-5-medium"]
+        else ["gemini-4-hydrogen-high", "claude:sonnet:medium"]
     )
     primary = requested_model or default_primary
     resume_conv_id = str(body.get("conversationId") or body.get("resumeSessionId") or "").strip() or None

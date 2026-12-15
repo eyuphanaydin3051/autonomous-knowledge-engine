@@ -46,8 +46,8 @@ DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
 DEFAULT_LIGHT_PRIMARY = "gemini-4-hydrogen-low"
 DEFAULT_LIGHT_FALLBACKS: Tuple[str, ...] = (
-    "claude-sonnet-5-5-low",
-    "claude-sonnet-5-5-medium",
+    "gemini-4-hydrogen-medium",
+    "claude:haiku",
 )
 
 EXEMPT_STALE_KINDS = frozenset({"file_upload", "staging_approval", "callback", "inbox"})
@@ -322,9 +322,7 @@ CHAT_MODEL_PRESETS = (
     ("h_med", "gemini-4-hydrogen-medium", "⚡ Hydrogen Medium (Hızlı)"),
     ("h_high", "gemini-4-hydrogen-high", "🧠 Hydrogen High (Dengeli)"),
     ("n_med", "gemini-4-neon-medium", "🔬 Neon Medium (Derin Çözüm)"),
-    ("s_high", "claude-sonnet-5-5-high", "✨ Sonnet 5.5 High (agy)"),
-    ("o_med", "claude-opus-5-5-medium", "👑 Opus 5.5 Medium (agy)"),
-    # Claude Code (claude.exe) — separate quota from agy's "Claude and GPT" bucket; shares the project quota.
+    # Claude models run only through Claude Code (claude.exe); they share the project quota.
     ("cc_s", "claude:sonnet:high", "🟣 Sonnet 5.5 High (Claude Code)"),
     ("cc_o", "claude:opus:medium", "🟣 Opus 5.5 Medium (Claude Code)"),
 )
@@ -2054,7 +2052,7 @@ def _handle_usage_command(
 
 
 # agy models first; the trailing Claude Code model is a gated backup (_claude_backup_gate).
-_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "claude-sonnet-5-5-high", "claude-opus-5-5-medium", "claude:sonnet:high")
+_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "gemini-4-hydrogen-high", "claude:sonnet:high")
 
 
 def _dev_model_chain(selected: str) -> List[str]:

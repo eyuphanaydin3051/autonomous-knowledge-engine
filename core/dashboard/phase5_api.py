@@ -1137,8 +1137,6 @@ MODEL_FAMILIES: List[Dict[str, str]] = [
     {"id": "gemini-4-hydrogen", "label": "Hydrogen (Hızlı & Ekonomik)"},
     {"id": "gemini-4-neon", "label": "Neon (Dengeli & Güçlü)"},
     {"id": "gemini-4-carbon", "label": "Carbon (Derin Analiz & Ağır)"},
-    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Harici)"},
-    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (Ağır Harici)"},
 ]
 
 MODEL_EFFORTS: List[Dict[str, str]] = [

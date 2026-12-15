@@ -58,7 +58,6 @@ $SessionsFile      = Join-Path $ScriptDir "oturumlar.json"
 $TriageLogFile     = Join-Path $ScriptDir "triyaj-kayitlari.json"
 $GeminiPauseFile   = Join-Path $ScriptDir ".gemini-quota-pause.json"
 $ClaudePauseFile   = Join-Path $ScriptDir ".claude-quota-pause.json"
-$Agy3pPauseFile    = Join-Path $ScriptDir ".agy-3p-quota-pause.json"
 $AuditRetryFile    = Join-Path $ScriptDir "tekrar-denetim-kuyrugu.json"
 $AuditRegistryFile   = Join-Path $ScriptDir "audit-registry.json"
 $LiveStateFile       = Join-Path $ScriptDir "canli-durum.json"
@@ -1254,43 +1253,6 @@ function Set-GeminiQuotaPauseFromLog {
     Write-Log ("[GEMINI_ORTAK_KOTA_BEKLEME] Gemini ortak kotasi doldu ($errCode, step=$backoffStep); " + $pauseUntil.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar yedek modeller kullanilacak.")
 }
 
-# --- agy third-party (Claude/GPT inside agy) quota pause -------------------------------------
-# agy's "Claude and GPT models" bucket is separate from Gemini. When it is empty every agy
-# claude-*/gpt-* fallback fails in seconds, so skip them until the reset agy reports.
-function Test-IsAgyThirdPartyModel($Spec) {
-    return (($Spec.Provider -eq "agy") -and ($Spec.Model -notlike "gemini-*"))
-}
-
-function Test-Agy3pQuotaPaused {
-    if (-not (Test-Path -LiteralPath $Agy3pPauseFile)) { return $false }
-    try {
-        $d = Get-Content -LiteralPath $Agy3pPauseFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($d.retry_after -and ((Get-Date) -lt [datetime]::Parse([string]$d.retry_after))) { return $true }
-    } catch { }
-    Remove-Item -LiteralPath $Agy3pPauseFile -Force -ErrorAction SilentlyContinue
-    return $false
-}
-
-function Set-Agy3pQuotaPauseFromLog {
-    $errLog = Join-Path $ScriptDir "canli-hata.log"
-    if (-not (Test-Path -LiteralPath $errLog)) { return }
-    $raw = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8
-    # agy wording varies: "Third-party quota reached", "5-hour third-party usage limit reached".
-    if ($raw -notmatch "(?i)third-party (quota|usage limit) reached") { return }
-    $delaySec = 3600
-    if ($raw -match "Resets in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?") {
-        $h = if ($matches[1]) { [int]$matches[1] } else { 0 }
-        $m = if ($matches[2]) { [int]$matches[2] } else { 0 }
-        $sec = if ($matches[3]) { [int]$matches[3] } else { 0 }
-        $t = ($h * 3600) + ($m * 60) + $sec
-        if ($t -gt 0) { $delaySec = $t + 60 }
-    }
-    $until = (Get-Date).AddSeconds($delaySec)
-    [PSCustomObject]@{ paused_at = (Get-Date).ToString("o"); retry_after = $until.ToString("o"); reason = "AGY_THIRD_PARTY_QUOTA" } |
-        ConvertTo-Json -Depth 3 | Set-Content -Path $Agy3pPauseFile -Encoding UTF8
-    Write-Log ("[AGY_3P_KOTA_BEKLEME] agy Claude/GPT kotasi doldu; " + $until.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar agy claude-*/gpt-* modelleri atlanacak.")
-}
-
 # --- Claude Code backup gate (same rules as the Python router) --------------------------------
 # A `claude:` model after agy models in a chain is a BACKUP: it runs only when real /usage leaves
 # the project floors free and the backup's own booked share is under its cap
@@ -1362,7 +1324,6 @@ function Get-PauseUntilText([string]$Path) {
 function Send-QuotaAlarmOnce([string]$TargetDesc) {
     $parts = @(); $lines = @()
     if (Test-GeminiQuotaPaused) { $parts += "gemini"; $lines += "Gemini (agy): kota dolu, yeniden deneme " + (Get-PauseUntilText $GeminiPauseFile) }
-    if (Test-Agy3pQuotaPaused) { $parts += "agy3p"; $lines += "agy Claude/GPT: kota dolu, yenilenme " + (Get-PauseUntilText $Agy3pPauseFile) }
     if (Test-ClaudeQuotaPaused) { $parts += "claude"; $lines += "Claude Code: limit, yeniden deneme " + (Get-PauseUntilText $ClaudePauseFile) }
     if ($script:LastClaudeGateBlock) { $parts += "claude-kapi"; $lines += "Claude Code yedegi: $($script:LastClaudeGateBlock)" }
     $key = if ($parts.Count) { ($parts | Sort-Object) -join "+" } else { "bilinmeyen" }
@@ -1464,10 +1425,6 @@ function Invoke-GeminiWithExternalFallbacks(
                 Write-Log "[GEMINI_KOTA_PAS] Yedek $fb atlandi (Gemini kotasi beklemede) -> Hedef: $TargetDesc"
                 continue
             }
-            if ((Test-IsAgyThirdPartyModel $fbSpec) -and (Test-Agy3pQuotaPaused)) {
-                Write-Log "[AGY_3P_KOTA_PAS] Yedek $fb atlandi (agy Claude/GPT kotasi beklemede) -> Hedef: $TargetDesc"
-                continue
-            }
             # Claude Code after an agy primary = backup: same gate as the Python router.
             $backupCtx = $null
             if (($fbSpec.Provider -eq "claude") -and ($primarySpec.Provider -ne "claude")) {
@@ -1477,17 +1434,11 @@ function Invoke-GeminiWithExternalFallbacks(
             $fbOk = Invoke-Agy $fb $PromptText $TargetDesc $TimeoutMinutes
             if ($backupCtx) { Save-ClaudeBackupUsage $backupCtx }
             if ($fbOk) {
-                if (($fb -like "gpt-oss*") -and (-not [string]::IsNullOrWhiteSpace($RetryTagOnGpt))) {
-                    Add-AuditRetryRecord $RetryTagOnGpt
-                }
                 Clear-QuotaAlarmState
                 return $true
             }
             if ($fbSpec.Provider -eq "claude") {
                 Set-ClaudeQuotaPauseFromLog
-            }
-            if (Test-IsAgyThirdPartyModel $fbSpec) {
-                Set-Agy3pQuotaPauseFromLog
             }
             if (-not (Test-InternetConnection)) {
                 Write-Log "[BAGLANTI_YOK] Internet olmadigi icin sonraki yedege gecilmedi -> $TargetDesc"

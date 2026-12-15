@@ -319,19 +319,19 @@ print(json.dumps(out, ensure_ascii=True))
 
     $modelsObj = [PSCustomObject]@{
         HomeworkPrimary      = if ($modCfg.homework_primary) { [string]$modCfg.homework_primary } else { "gemini-4-neon-high" }
-        HomeworkFallbacks    = if ($modCfg.homework_fallbacks) { @($modCfg.homework_fallbacks) } else { @("claude-opus-5-5-medium", "claude-sonnet-5-5-high") }
+        HomeworkFallbacks    = if ($modCfg.homework_fallbacks) { @($modCfg.homework_fallbacks) } else { @("claude:opus:medium", "claude:sonnet:medium") }
         ProjectPrimary       = if ($modCfg.project_primary) { [string]$modCfg.project_primary } else { "gemini-4-carbon-high" }
-        ProjectFallbacks     = if ($modCfg.project_fallbacks) { @($modCfg.project_fallbacks) } else { @("claude-opus-5-5-high", "claude-sonnet-5-5-high") }
+        ProjectFallbacks     = if ($modCfg.project_fallbacks) { @($modCfg.project_fallbacks) } else { @("claude:sonnet:medium", "gemini-4-neon-medium") }
         AuditPrimary         = if ($modCfg.audit_primary) { [string]$modCfg.audit_primary } else { "gemini-4-neon-medium" }
-        AuditFallbacks       = if ($modCfg.audit_fallbacks) { @($modCfg.audit_fallbacks) } else { @("claude-sonnet-5-5-high", "claude-opus-5-5-medium") }
+        AuditFallbacks       = if ($modCfg.audit_fallbacks) { @($modCfg.audit_fallbacks) } else { @("gemini-4-hydrogen-high", "claude:sonnet:medium") }
         ReportAuditPrimary   = if ($modCfg.report_audit_primary) { [string]$modCfg.report_audit_primary } else { "gemini-4-carbon-high" }
-        ReportAuditFallbacks = if ($modCfg.report_audit_fallbacks) { @($modCfg.report_audit_fallbacks) } else { @("claude-opus-5-5-high", "claude-sonnet-5-5-high") }
+        ReportAuditFallbacks = if ($modCfg.report_audit_fallbacks) { @($modCfg.report_audit_fallbacks) } else { @("claude:sonnet:medium", "gemini-4-neon-medium") }
         StandardPrimary      = if ($modCfg.standard_primary) { [string]$modCfg.standard_primary } else { "gemini-4-hydrogen-medium" }
-        StandardFallbacks    = if ($modCfg.standard_fallbacks) { @($modCfg.standard_fallbacks) } else { @("claude-sonnet-5-5-medium") }
+        StandardFallbacks    = if ($modCfg.standard_fallbacks) { @($modCfg.standard_fallbacks) } else { @("claude:sonnet:low") }
         LightPrimary         = if ($modCfg.light_primary) { [string]$modCfg.light_primary } else { "gemini-4-hydrogen-low" }
-        LightFallbacks       = if ($modCfg.light_fallbacks) { @($modCfg.light_fallbacks) } else { @("claude-sonnet-5-5-low", "claude-sonnet-5-5-medium") }
+        LightFallbacks       = if ($modCfg.light_fallbacks) { @($modCfg.light_fallbacks) } else { @("claude:haiku") }
         TerminologyPrimary   = if ($modCfg.terminology_primary) { [string]$modCfg.terminology_primary } else { "gemini-4-hydrogen-low" }
-        TerminologyFallbacks = if ($modCfg.terminology_fallbacks) { @($modCfg.terminology_fallbacks) } else { @("claude-sonnet-5-5-low", "gemini-4-hydrogen-medium") }
+        TerminologyFallbacks = if ($modCfg.terminology_fallbacks) { @($modCfg.terminology_fallbacks) } else { @("gemini-4-hydrogen-medium", "claude:haiku") }
     }
 
     $schedulerObj = [PSCustomObject]@{
