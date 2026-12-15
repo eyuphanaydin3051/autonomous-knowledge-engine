@@ -1,7 +1,7 @@
 /* Autonomous Knowledge Engine — 6-Tab Controller, Smart Polling & Audit Center */
 
 (function () {
-  const VALID_MAIN_TABS = ['overview', 'queue', 'audit', 'approvals', 'knowledge', 'settings'];
+  const VALID_MAIN_TABS = ['overview', 'projects', 'queue', 'audit', 'approvals', 'knowledge', 'settings'];
 
   let activeMainTab = 'overview';
   let auditFilesCache = [];
@@ -10,6 +10,7 @@
   let lastAuditFetchAt = 0;
   let lastPacksFetchAt = 0;
   let lastGitFetchAt = 0;
+  let lastProjectsFetchAt = 0;
 
   window.getActiveMainTab = function () {
     return activeMainTab;
@@ -109,6 +110,10 @@
             await window.refreshPhase3Panels();
           }
         }
+      } else if (activeMainTab === 'projects') {
+        if (force || now - lastProjectsFetchAt > 10000) {
+          await refreshProjects(force);
+        }
       } else if (activeMainTab === 'settings') {
         if (typeof window.refreshPhase5Metrics === 'function') {
           await window.refreshPhase5Metrics(Boolean(force));
@@ -119,6 +124,172 @@
     }
   }
   window.refreshActiveTabData = refreshActiveTabData;
+
+  // -------------------------------------------------------------------------
+  // Projeler: faz / aşama takibi, limitler, elle ilerletme (INC-038)
+  // -------------------------------------------------------------------------
+  const pe = (v) => (typeof window.esc === 'function' ? window.esc(v) : String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+
+  function projFmtTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return pe(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    const left = d.getTime() - Date.now();
+    let rel = '';
+    if (left > 0) {
+      const h = Math.floor(left / 3600000), m = Math.floor((left % 3600000) / 60000);
+      rel = h >= 24 ? ` (${Math.floor(h / 24)} g ${h % 24} sa sonra)` : ` (${h} sa ${m} dk sonra)`;
+    }
+    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}${rel}`;
+  }
+
+  function projPctBar(pct, minPct) {
+    if (pct == null) return '<div class="card-val">—</div>';
+    const low = minPct != null && pct < minPct;
+    const color = low ? 'var(--red)' : (pct < 35 ? 'var(--yellow)' : 'var(--green)');
+    return `<div class="card-val" style="color:${color};">%${pe(pct)} <span style="font-size:12px; color:var(--muted); font-weight:500;">kalan</span></div>
+      <div style="height:6px; background:var(--border); border-radius:3px; overflow:hidden; margin:4px 0 6px;">
+        <div style="width:${Math.max(0, Math.min(100, pct))}%; height:100%; background:${color};"></div></div>`;
+  }
+
+  function projStatusBadge(st) {
+    const s = String(st || '').toLowerCase();
+    if (s === 'tamamlandi') return '<span class="badge badge-green">✅ Tamamlandı</span>';
+    if (s === 'aktif' || s === 'devam_ediyor') return '<span class="badge badge-blue">🔄 Aktif</span>';
+    if (s === 'bekliyor') return '<span class="badge badge-muted">⏳ Bekliyor</span>';
+    if (s === 'foy_bekleniyor') return '<span class="badge badge-yellow">📄 Föy bekleniyor</span>';
+    return `<span class="badge badge-muted">${pe(st || '—')}</span>`;
+  }
+
+  function projModelBadge(m) {
+    const v = String(m || '');
+    if (!v) return '<span class="badge badge-muted">—</span>';
+    if (v.toLowerCase().startsWith('claude:')) return `<span class="badge" style="background:rgba(168,85,247,0.16); color:#9333ea; border:1px solid rgba(168,85,247,0.35);">🟣 ${pe(v)} · Claude Code</span>`;
+    return `<span class="badge badge-green">⚡ ${pe(v)} · agy</span>`;
+  }
+
+  function renderProjects(data) {
+    const lim = data.limits || {};
+    const cl = lim.claude || {};
+    const ag = lim.agyGemini || {};
+    const cards = [
+      ['Claude Code · 5 saatlik', cl.sessionRemainingPct, cl.minSessionPct, cl.sessionResetIso],
+      ['Claude Code · haftalık', cl.weeklyRemainingPct, cl.minWeeklyPct, cl.weeklyResetIso],
+      ['agy Gemini · 5 saatlik', (ag.fiveHour || {}).remainingPct, ag.minPct, (ag.fiveHour || {}).resetIso],
+      ['agy Gemini · haftalık', (ag.weekly || {}).remainingPct, ag.minPct, (ag.weekly || {}).resetIso],
+    ];
+    document.getElementById('projLimitCards').innerHTML = cards.map(([label, pct, minPct, reset]) => `
+      <div class="card"><div class="card-label">${pe(label)}</div>${projPctBar(pct, minPct)}
+        <div class="card-sub">Yenilenme: ${projFmtTime(reset)}<br>Zamanlayıcı alt sınırı: %${pe(minPct)}</div></div>`).join('')
+      + `<div class="card-sub" style="grid-column:1/-1; margin-top:-4px;">Kota verisi: ${pe(lim.updatedAt || '—')} (önbellek; asıl kontrol başlatma anında tekrar yapılır)</div>`;
+
+    const sc = data.scheduler || {};
+    const badge = document.getElementById('projSchedBadge');
+    badge.className = 'badge ' + (sc.loopRunning ? 'badge-blue' : 'badge-muted');
+    badge.textContent = sc.loopRunning ? 'tur çalışıyor' : (sc.state || '—');
+    document.getElementById('projSchedBody').innerHTML = `
+      <div style="display:flex; flex-wrap:wrap; gap:18px; font-size:13px;">
+        <div>Son tur: <b>${pe(sc.lastRun || '—')}</b></div>
+        <div>Sıradaki otomatik tur: <b>${pe(sc.nextRun || '—')}</b></div>
+        <div style="color:var(--muted);">Saatte bir çalışır. Bir aşama bitince sonraki aşama ya bu turda ya da aşağıdaki düğmeyle elle başlar.</div>
+      </div>`;
+    document.getElementById('projLogTail').textContent = (sc.logTail || []).join('\n');
+
+    const projects = data.projects || [];
+    let activeCount = 0;
+    document.getElementById('projProjects').innerHTML = projects.map(pr => {
+      const nx = pr.next || {};
+      const blockers = pr.blockers || [];
+      const hasNext = !nx.none && nx.phaseNo != null;
+      if (hasNext || pr.running) activeCount++;
+      let nextHtml;
+      if (pr.running) {
+        nextHtml = '<div class="badge badge-blue">🔄 Şu anda bu ders için çalışan bir iş var</div>';
+      } else if (!hasNext) {
+        const r = nx.reason === 'tum_fazlar_tamamlandi' ? 'Tüm fazlar tamamlandı.'
+          : (String(nx.reason || '').startsWith('faz_') ? 'Sıradaki faz hazır değil: ' + pe(nx.reason) : pe(nx.reason || '—'));
+        nextHtml = `<div style="color:var(--muted); font-size:13px;">${r}</div>`;
+      } else {
+        const what = nx.stageNo != null ? `Faz ${pe(nx.phaseNo)} · Aşama ${pe(nx.stageNo)} — ${pe(nx.stageName)}` : `Faz ${pe(nx.phaseNo)}`;
+        const ok = blockers.length === 0;
+        nextHtml = `
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+            <div style="font-size:13.5px;"><b>Sıradaki:</b> ${what}</div>
+            ${projModelBadge(nx.model)}
+            <span class="badge ${ok ? 'badge-green' : 'badge-red'}">${ok ? '✓ Başlatılabilir' : '✕ Şu an başlamaz'}</span>
+            <button class="btn-sm" ${ok ? '' : 'disabled'} style="background:#f3e8ff; border-color:#a855f7; color:#581c87; font-weight:600;"
+              onclick="startNextProjectStage('${pe(pr.course)}', '${pe(what).replace(/'/g, '')}', '${pe(nx.model)}', this)">▶ Şimdi başlat</button>
+          </div>
+          ${blockers.length ? '<ul style="margin:8px 0 0 18px; font-size:12.5px; color:var(--red);">' + blockers.map(b => `<li>${pe(b)}</li>`).join('') + '</ul>' : ''}`;
+      }
+
+      const phases = (pr.phases || []).map(ph => {
+        const stages = ph.stages || [];
+        const stRows = stages.length ? `<table style="margin-top:6px;"><thead><tr><th>Aşama</th><th>Ad</th><th>Model</th><th>Durum</th><th>Başlatılma</th><th>Özet / Rapor</th></tr></thead><tbody>${
+          stages.map(s => `<tr>
+            <td style="white-space:nowrap;"><b>${pe(s.no)}</b></td>
+            <td>${pe(s.name)}</td>
+            <td style="white-space:nowrap;">${projModelBadge(s.dispatchedModel || s.model)}</td>
+            <td style="white-space:nowrap;">${projStatusBadge(s.status)}</td>
+            <td style="white-space:nowrap;">${s.startedAt ? projFmtTime(s.startedAt).replace(/ \(.*\)$/, '') : '—'}</td>
+            <td style="font-size:12px;">${pe((s.summary || '').slice(0, 220))}${s.reportExists ? ` <a href="#" data-path="${pe(s.reportPath)}" onclick="openProjectReport(this.dataset.path); return false;">rapor</a>` : ''}</td>
+          </tr>`).join('')}</tbody></table>` : '';
+        return `<div style="padding:8px 0; border-top:1px solid var(--border);">
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <code>Faz ${pe(ph.no)}</code> ${projStatusBadge(ph.status)}
+            <span style="font-size:13px;">${pe(ph.title)}</span>
+            ${ph.completedAt ? `<span style="font-size:11.5px; color:var(--muted);">bitiş ${pe(ph.completedAt)}</span>` : ''}
+            ${!stages.length && ph.model ? projModelBadge(String(ph.model).split(' ')[0]) : ''}
+          </div>${stRows}</div>`;
+      }).join('');
+
+      return `<div class="panel" style="margin-bottom:16px;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span><b>${pe(pr.course)}</b></span>
+            <span class="badge badge-muted">Haftalık pay %${pe(pr.usedPct)} / %${pe(pr.capPct)}</span>
+            <span class="badge ${pr.autoEnabled ? 'badge-green' : 'badge-muted'}">${pr.autoEnabled ? 'Otomatik açık' : 'Otomatik kapalı'}</span>
+          </div>
+        </div>
+        <div class="panel-body">${nextHtml}<div style="margin-top:10px;">${phases}</div></div>
+      </div>`;
+    }).join('') || '<div class="empty">Proje bulunamadı.</div>';
+    const tb = document.getElementById('tabBadge_projects');
+    if (tb) tb.textContent = String(activeCount);
+  }
+
+  async function refreshProjects(force, btnEl) {
+    lastProjectsFetchAt = Date.now();
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const res = await fetch('/api/projects');
+      const data = await res.json();
+      if (!data.ok) {
+        document.getElementById('projProjects').innerHTML = `<div class="empty">${pe(data.message || 'Proje durumu alınamadı.')}</div>`;
+        return;
+      }
+      renderProjects(data);
+    } catch (e) {
+      console.warn('refreshProjects error:', e);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+  window.refreshProjects = refreshProjects;
+
+  window.startNextProjectStage = async function (course, what, model, btnEl) {
+    if (!confirm(`${course} — ${what}\nModel: ${model}\n\nŞimdi başlatılsın mı? (Kota kapıları başlatma anında yeniden kontrol edilir.)`)) return;
+    if (typeof window.runAction === 'function') {
+      await window.runAction('run_project_loop', btnEl);
+    }
+    await refreshProjects(true);
+  };
+
+  window.openProjectReport = function (path) {
+    if (path && typeof window.openInAppFile === 'function') window.openInAppFile(path);
+  };
 
   // -------------------------------------------------------------------------
   // Gece Denetimi (Audit Center)

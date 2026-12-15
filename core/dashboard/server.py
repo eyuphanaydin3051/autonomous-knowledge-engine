@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -820,6 +820,167 @@ def _infer_task_kind_and_model(
 
     final_model = str(explicit_model or "").strip() or inferred_model
     return kind, final_model
+
+
+def _import_project_scheduler():
+    orch_dir = str(CORE_ROOT / "core" / "orchestrator")
+    if orch_dir not in sys.path:
+        sys.path.insert(0, orch_dir)
+    import project_scheduler as _ps  # type: ignore
+    return _ps
+
+
+def _agy_gemini_buckets(agy: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if not isinstance(agy, dict):
+        return out
+    for g in agy.get("groups") or []:
+        if not isinstance(g, dict) or str(g.get("name") or "") != "Gemini Models":
+            continue
+        for b in g.get("buckets") or []:
+            if isinstance(b, dict) and not b.get("disabled"):
+                try:
+                    pct = round(float(b.get("remaining_fraction")) * 100)
+                except (TypeError, ValueError):
+                    pct = None
+                out[str(b.get("window") or "")] = {"remainingPct": pct, "resetIso": b.get("reset_time")}
+    return out
+
+
+def build_projects_payload() -> Dict[str, Any]:
+    """Project tracking view (INC-038): phases, stages, the next stage and what would block it.
+
+    Uses cached quota numbers only (no `claude /usage` call here); the real gates run again
+    inside ProjectLoop when a stage is started."""
+    _ps = _import_project_scheduler()
+    usage = _get_live_usage_snapshot(force=False) or {}
+    claude = usage.get("claude") if isinstance(usage.get("claude"), dict) else {}
+    agy = usage.get("agy") if isinstance(usage.get("agy"), dict) else None
+    gem = _agy_gemini_buckets(agy)
+    limits = {
+        "updatedAt": usage.get("updatedAt") or "",
+        "claude": {
+            "sessionRemainingPct": claude.get("session_remaining_pct"),
+            "weeklyRemainingPct": claude.get("weekly_remaining_pct"),
+            "sessionResetIso": claude.get("session_reset_iso") or "",
+            "weeklyResetIso": claude.get("weekly_reset_iso") or "",
+            "minSessionPct": _ps.MIN_SESSION_REMAINING_PCT,
+            "minWeeklyPct": _ps.MIN_WEEKLY_REMAINING_PCT,
+        },
+        "agyGemini": {
+            "fiveHour": gem.get("5h") or {},
+            "weekly": gem.get("weekly") or {},
+            "minPct": round(_ps.AGY_MIN_REMAINING_FRACTION * 100),
+        },
+    }
+
+    tasks = _get_tasks_cached(force=False).get("items") or []
+    sched_task = next((t for t in tasks if str(t.get("Task") or "").endswith("_Proje_Zamanlayici")), None) or {}
+    scheduler = {
+        "task": sched_task.get("Task") or "",
+        "state": sched_task.get("State") or "",
+        "lastRun": sched_task.get("LastRun") or "",
+        "nextRun": sched_task.get("NextRun") or "",
+        "logTail": _tail_lines(SCRIPTS_DIR / "proje-zamanlayici.log", 12),
+        "loopRunning": (SCRIPTS_DIR / _ps.LOOP_LOCK_NAME).exists(),
+    }
+
+    tracker = _read_json_safe(SCRIPTS_DIR / "proje-kota-takibi.json", {})
+    proj_usage = tracker.get("projects") if isinstance(tracker, dict) and isinstance(tracker.get("projects"), dict) else {}
+    projects: List[Dict[str, Any]] = []
+    for pf in sorted(ROOT_DIR.glob("*/04_Proje/proje_kisitlari.json")):
+        pdata = _read_json_safe(pf, None)
+        if not isinstance(pdata, dict):
+            continue
+        course = str(pdata.get("ders") or pf.parent.parent.name).strip()
+        kisitlar = pdata.get("kisitlar") if isinstance(pdata.get("kisitlar"), dict) else {}
+        cap_pct = int(kisitlar.get("claude_proje_butce_esigi_yuzde") or 50)
+        used_pct = int((proj_usage.get(course) or {}).get("weekly_used_pct") or 0) if isinstance(proj_usage.get(course), dict) else 0
+        running = False
+        try:
+            running = bool(_ps._is_course_in_queue(SCRIPTS_DIR, course))
+        except Exception:
+            pass
+
+        phases_out: List[Dict[str, Any]] = []
+        for f in sorted([x for x in (pdata.get("fazlar") or []) if isinstance(x, dict)], key=lambda x: int(x.get("faz_no") or 0)):
+            stages_out = []
+            for s in _ps._phase_stages(f):
+                job = str(s.get("is_kimligi") or "")
+                m = re.search(r"jobId=([0-9a-fA-F]+)", job)
+                job_id = m.group(1) if m else ""
+                stages_out.append({
+                    "no": s.get("no"),
+                    "name": s.get("ad") or "",
+                    "model": s.get("model") or "",
+                    "status": _ps._status(s) or "bekliyor",
+                    "dispatchedModel": s.get("baslatilan_model") or "",
+                    "startedAt": s.get("baslatma_zamani") or "",
+                    "jobId": job_id,
+                    "reportExists": bool(job_id) and (SCRIPTS_DIR / f"agent-dispatch-{job_id}.md").is_file(),
+                    "reportPath": str(SCRIPTS_DIR / f"agent-dispatch-{job_id}.md") if job_id else "",
+                    "summary": s.get("ozet") or "",
+                })
+            phases_out.append({
+                "no": f.get("faz_no"),
+                "title": f.get("baslik") or "",
+                "status": _ps._effective_phase_status(f) or "bekliyor",
+                "rawStatus": _ps._status(f),
+                "model": f.get("atanan_model") or "",
+                "completedAt": f.get("tamamlanma_tarihi") or "",
+                "stages": stages_out,
+            })
+
+        # What would ProjectLoop start next, and what would stop it?
+        nxt: Dict[str, Any] = {}
+        blockers: List[str] = []
+        cand, reason = _ps._select_candidate_phase(pdata, date.today(), proj_used_week=used_pct, cap_pct=cap_pct)
+        if not cand:
+            nxt = {"none": True, "reason": reason}
+        else:
+            ph = cand["phase"]
+            st = _ps._next_stage(ph) if _ps._phase_stages(ph) else None
+            if _ps._phase_stages(ph) and st is None:
+                model = ""
+                blockers.append("Tüm aşamalar bitti; faz bir sonraki turda kapatılacak.")
+            elif st is not None:
+                model = _ps._stage_model(st)
+                if not model:
+                    blockers.append(f"Aşama {st.get('no')} modeli tam kimlik değil: {st.get('model')!r}")
+            else:
+                model = _ps._extract_primary_model(str(ph.get("atanan_model") or ""), "claude:opus:medium")
+            nxt = {
+                "phaseNo": ph.get("faz_no"),
+                "stageNo": st.get("no") if st else None,
+                "stageName": st.get("ad") if st else "",
+                "model": model,
+                "mode": cand.get("mode"),
+            }
+            if running:
+                blockers.append("Bu ders için çalışan bir iş var (kuyrukta).")
+            if used_pct >= cap_pct:
+                blockers.append(f"Ders haftalık payı dolu (%{used_pct} / %{cap_pct}).")
+            sr = claude.get("session_remaining_pct")
+            wr = claude.get("weekly_remaining_pct")
+            if sr is not None and int(sr) < _ps.MIN_SESSION_REMAINING_PCT:
+                blockers.append(f"Claude Code 5 saatlik kalan %{sr} < %{_ps.MIN_SESSION_REMAINING_PCT}.")
+            if wr is not None and int(wr) < _ps.MIN_WEEKLY_REMAINING_PCT:
+                blockers.append(f"Claude Code haftalık kalan %{wr} < %{_ps.MIN_WEEKLY_REMAINING_PCT}.")
+            if model:
+                ab = _ps._agy_quota_block(model, agy)
+                if ab:
+                    blockers.append("agy Gemini kotası dolu: " + ab)
+        projects.append({
+            "course": course,
+            "autoEnabled": bool(kisitlar.get("otomatik_tetikleme_uygun", False)),
+            "capPct": cap_pct,
+            "usedPct": used_pct,
+            "running": running,
+            "phases": phases_out,
+            "next": nxt,
+            "blockers": blockers,
+        })
+    return {"ok": True, "limits": limits, "scheduler": scheduler, "projects": projects}
 
 
 def _get_project_phases_overview() -> List[Dict[str, Any]]:
@@ -1847,22 +2008,33 @@ def reorder_queue(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
 
 def handle_action(action: str) -> Dict[str, Any]:
     if action == "run_project_loop":
-        orch_dir = str(CORE_ROOT / "core" / "orchestrator")
-        if orch_dir not in sys.path:
-            sys.path.insert(0, orch_dir)
         try:
-            import project_scheduler as _ps  # type: ignore
-            res = _ps.run_project_loop(
-                workspace_root=ROOT_DIR,
-                config_path=_resolve_runtime_cfg_path(),
-                dry_run=False,
-            )
+            _ps = _import_project_scheduler()
+            cfg_p = _resolve_runtime_cfg_path()
+            # Same lock as the hourly task: a manual start never races the scheduled one.
+            lock = _ps._acquire_loop_lock(ROOT_DIR, cfg_p)
+            if lock is None:
+                return {"ok": True, "message": "⏳ Zamanlayıcı şu anda çalışıyor; birkaç saniye sonra tekrar deneyin."}
+            try:
+                res = _ps.run_project_loop(workspace_root=ROOT_DIR, config_path=cfg_p, dry_run=False)
+            finally:
+                try:
+                    lock.unlink()
+                except OSError:
+                    pass
             act = str(res.get("action") or "")
             if act == "dispatched":
                 return {
                     "ok": True,
-                    "message": f"🚀 Proje başlatıldı: {res.get('course')} Faz {res.get('faz_no')} ({res.get('model')})",
+                    "message": f"🚀 Başlatıldı: {res.get('course')} Faz {res.get('faz_no')} ({res.get('model')})",
                 }
+            reasons = [
+                f"{d.get('course')}: {d.get('reason')}"
+                for d in (res.get("decisions") or [])
+                if isinstance(d, dict) and d.get("reason") and d.get("reason") != "tum_fazlar_tamamlandi"
+            ]
+            if act == "idle" and reasons:
+                return {"ok": True, "message": "Başlatılmadı — " + " · ".join(reasons)}
             if act == "skipped_busy":
                 return {"ok": True, "message": f"⏳ Zaten çalışan Claude proje süreci var (PID={res.get('active_pids')})."}
             if act in ("skipped_5h_floor", "skipped_weekly_floor", "skipped_rate_limit"):
@@ -2326,6 +2498,11 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send_json(200, build_status_payload(force_tasks=force))
         elif req_path == "/api/queue":
             self._send_json(200, _build_queue_payload())
+        elif req_path == "/api/projects":
+            try:
+                self._send_json(200, build_projects_payload())
+            except Exception as exc:
+                self._send_json(200, {"ok": False, "message": f"Proje durumu okunamadi: {exc}"})
         elif req_path == "/api/staging":
             self._send_json(200, phase3_api.list_staging(ROOT_DIR, SCRIPTS_DIR))
         elif req_path == "/api/git/log":

@@ -447,6 +447,7 @@
     <!-- 6-Tab Navigation Bar -->
     <nav id="mainTabsBar" class="main-tabs-bar" role="tablist" aria-label="Kontrol Paneli Sekmeleri">
       <button class="main-tab-btn active" data-maintab="overview" onclick="switchMainTab('overview')">📊 Genel Bakış</button>
+      <button class="main-tab-btn" data-maintab="projects" onclick="switchMainTab('projects')">🚀 Projeler <span id="tabBadge_projects" class="tab-pill">0</span></button>
       <button class="main-tab-btn" data-maintab="queue" onclick="switchMainTab('queue')">⚡ Kuyruk &amp; İşlemler <span id="tabBadge_queue" class="tab-pill">0</span></button>
       <button class="main-tab-btn" data-maintab="audit" onclick="switchMainTab('audit')">🔍 Gece Denetimi <span id="tabBadge_audit" class="tab-pill">0</span></button>
       <button class="main-tab-btn" data-maintab="approvals" onclick="switchMainTab('approvals')">✅ Onaylar &amp; Karantina <span id="tabBadge_approvals" class="tab-pill">0</span></button>
@@ -534,6 +535,25 @@
     </section>
 
     <!-- TAB 2: KUYRUK & İŞLEMLER -->
+    <!-- TAB: PROJELER (INC-038) -->
+    <section id="tabPane_projects" class="main-tab-pane">
+      <div class="cards" id="projLimitCards"><div class="empty">Yükleniyor…</div></div>
+      <div class="panel" style="margin:16px 0;">
+        <div class="panel-head">
+          <div style="display:flex; align-items:center; gap:8px;"><span>Proje Zamanlayıcı (ProjectLoop)</span><span id="projSchedBadge" class="badge badge-muted">—</span></div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn-sm" onclick="refreshProjects(true, this)">🔄 Yenile</button>
+          </div>
+        </div>
+        <div class="panel-body" id="projSchedBody"></div>
+      </div>
+      <div id="projProjects"></div>
+      <div class="panel" style="margin-top:16px;">
+        <div class="panel-head"><span>proje-zamanlayici.log (son satırlar)</span></div>
+        <div class="panel-body"><pre id="projLogTail" style="margin:0; font-size:11.5px; white-space:pre-wrap; max-height:260px; overflow:auto;"></pre></div>
+      </div>
+    </section>
+
     <section id="tabPane_queue" class="main-tab-pane">
       <div class="panel" style="margin-bottom: 16px;">
         <div class="panel-head">
@@ -1425,37 +1445,7 @@
       }
       if (!qHtml) qHtml = '<div class="empty">Bekleyen ham dosya veya kuyruk öğesi yok.</div>';
 
-      const projPhases = Array.isArray(data.projectPhases) ? data.projectPhases : [];
-      if (projPhases.length) {
-        let pHtml = '<div style="margin-top:14px; font-size:13px; font-weight:700; color:#581c87;">🚀 Proje Faz Planları (Claude Code Otomatik Zamanlayıcı):</div>';
-        pHtml += '<table style="margin-top:6px;"><thead><tr><th>Ders</th><th>Faz</th><th>Kapsam</th><th>Model</th><th>Başlangıç</th><th>Haftalık Pay (Tahmin · Kul./Kap)</th><th>Durum</th></tr></thead><tbody>';
-        pHtml += projPhases.map(ph => {
-          let stBadge = '<span class="badge badge-muted">⏳ Bekliyor</span>';
-          if (ph.status === 'tamamlandi') {
-            stBadge = '<span class="badge badge-green">✅ Tamamlandı</span>';
-          } else if (ph.hasResume) {
-            stBadge = '<span class="badge badge-yellow">🔄 Devam Bekliyor (--resume)</span>';
-          } else if (ph.dateLocked && ph.isNext) {
-            stBadge = `<span class="badge badge-yellow">🔒 Tarih Kilitli (${esc(ph.startDate)})</span>`;
-          } else if (ph.isNext) {
-            stBadge = '<span class="badge" style="background:#f3e8ff; color:#581c87; border:1px solid #a855f7; font-weight:600;">🚀 Sıradaki / Hazır</span>';
-          } else if (ph.dateLocked) {
-            stBadge = '<span class="badge badge-muted">🔒 Tarih Kilitli</span>';
-          }
-          const shortTitle = ph.title.length > 68 ? ph.title.slice(0, 68) + '…' : ph.title;
-          return `<tr>
-            <td><b>${esc(ph.course)}</b></td>
-            <td style="white-space:nowrap;"><code>Faz ${esc(ph.fazNo)}</code></td>
-            <td>${esc(shortTitle)}</td>
-            <td style="white-space:nowrap;">${modelTagBadge(ph.model)}</td>
-            <td style="white-space:nowrap;">${esc(ph.startDate || '—')}</td>
-            <td style="white-space:nowrap;">Tahmin <b>%${esc(ph.budgetPct)}</b> <span style="color:var(--muted); font-size:11px;">(Haftalık: %${esc(ph.usedPct || 0)} / %${esc(ph.capPct)})</span></td>
-            <td style="white-space:nowrap;">${stBadge}</td>
-          </tr>`;
-        }).join('');
-        pHtml += '</tbody></table>';
-        qHtml += pHtml;
-      }
+      qHtml += '<div style="margin-top:12px; font-size:12.5px;">🚀 Proje fazları ve aşamaları: <a href="#projects" onclick="switchMainTab(\'projects\'); return false;">Projeler sekmesi</a></div>';
 
       document.getElementById('queueContainer').innerHTML = qHtml;
 
