@@ -745,6 +745,12 @@ def run_project_loop(
                                     st["baslatilan_model"] = model
                                     st["baslatma_zamani"] = datetime.now().isoformat(timespec="seconds")
                                     st["is_kimligi"] = detail
+                    # The job's checkpoint writer only stores the session id; point the
+                    # resume record at the stage that is running so a resume continues it.
+                    kal = fresh.get("kaldigi_yer")
+                    if isinstance(kal, dict):
+                        kal["faz_no"] = phase.get("faz_no")
+                        kal["asama_no"] = stage.get("no")
                     _write_json(pf, fresh)
             except Exception as exc:
                 _log_line(state_dir, f"[KAYIT_HATASI] {course} asama kaydi yazilamadi: {exc!r}")
