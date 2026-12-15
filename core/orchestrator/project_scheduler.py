@@ -262,6 +262,34 @@ def _stage_model(stage: Dict[str, Any]) -> str:
     return ""
 
 
+AGY_MIN_REMAINING_FRACTION = 0.05
+
+
+def _agy_quota_block(model: str, agy_usage: Optional[Dict[str, Any]]) -> str:
+    """Non-empty reason when agy's Gemini pool (weekly or 5h) is spent (INC-038).
+
+    A stage pinned to one model with noFallback would only fail and retry every hour,
+    so it is held until that pool resets. Unknown usage -> not blocked (logged by caller)."""
+    if not model.lower().startswith("agy:") and not model.lower().startswith("gemini-"):
+        return ""
+    if not isinstance(agy_usage, dict) or not agy_usage.get("ok"):
+        return ""
+    group = "Gemini Models"
+    for g in agy_usage.get("groups") or []:
+        if not isinstance(g, dict) or str(g.get("name") or "") != group:
+            continue
+        for b in g.get("buckets") or []:
+            if not isinstance(b, dict) or b.get("disabled"):
+                continue
+            try:
+                rem = float(b.get("remaining_fraction"))
+            except (TypeError, ValueError):
+                continue
+            if rem < AGY_MIN_REMAINING_FRACTION:
+                return f"agy_kota_bitti:{group}/{b.get('window')} kalan %{round(rem * 100)} (reset {b.get('reset_time') or '?'})"
+    return ""
+
+
 def _parse_iso_date(val: Any) -> Optional[date]:
     s = str(val or "").strip()
     if not s:
@@ -585,6 +613,7 @@ def run_project_loop(
     today = date.today()
     proj_files = _rotate_project_files(state_dir, sorted(root_dir.glob("*/04_Proje/proje_kisitlari.json")))
     decisions: List[Dict[str, Any]] = []
+    agy_usage_cache: Dict[str, Any] = {"data": None, "tried": False}
 
     for pf in proj_files:
         pdata = _read_json(pf, None)
@@ -649,6 +678,27 @@ def run_project_loop(
                     cand["resume_note"] = ""
         else:
             model = _extract_primary_model(str(phase.get("atanan_model") or ""), default_proj_model)
+
+        if model.lower().startswith(("agy:", "gemini-")):
+            if agy_usage_cache.get("data") is None and not agy_usage_cache.get("tried"):
+                agy_usage_cache["tried"] = True
+                try:
+                    agy_usage_cache["data"] = action_router.fetch_agy_usage(agy_exe_cfg="auto", timeout=15)
+                except Exception as exc:
+                    agy_usage_cache["data"] = {"ok": False, "error": str(exc)}
+                if not (agy_usage_cache["data"] or {}).get("ok"):
+                    _log_line(state_dir, f"[AGY_KOTA_OKUNAMADI] agy usage okunamadi; kota kapisi uygulanmadan devam: {(agy_usage_cache['data'] or {}).get('error')}")
+            block = _agy_quota_block(model, agy_usage_cache.get("data"))
+            if block:
+                decisions.append({
+                    "course": course,
+                    "status": "skipped",
+                    "reason": block,
+                    "faz_no": phase.get("faz_no"),
+                    "asama_no": stage.get("no") if stage is not None else None,
+                    "model": model,
+                })
+                continue
         if dry_run:
             decisions.append({
                 "course": course,
@@ -743,6 +793,35 @@ def run_project_loop(
     return {"ok": True, "action": "dry_run" if dry_run else "idle", "decisions": decisions, "usage": usage}
 
 
+LOOP_LOCK_NAME = ".proje-zamanlayici.lock"
+LOOP_LOCK_STALE_SEC = 600
+
+
+def _acquire_loop_lock(workspace_root: Path, config_path: Optional[Path]) -> Optional[Path]:
+    root_dir = workspace_root.resolve()
+    cfg_p = config_path or (root_dir / ".agent" / "config" / "config.yaml")
+    cfg = action_router.load_yaml_file(cfg_p) if cfg_p.is_file() else {}
+    state_dir = (root_dir / str(cfg.get("state_dir") or ".agent/scripts")).resolve()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock = state_dir / LOOP_LOCK_NAME
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{os.getpid()} {datetime.now().isoformat()}".encode("utf-8"))
+            os.close(fd)
+            return lock
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOOP_LOCK_STALE_SEC:
+                    lock.unlink()
+                    continue
+            except OSError:
+                continue
+            _log_line(state_dir, "[ZATEN_CALISIYOR] Baska bir ProjectLoop turu suruyor; bu tetik atlandi.")
+            return None
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Autonomous Claude Code Project Scheduler (ProjectLoop)")
     parser.add_argument("--workspace", required=True, help="Workspace root directory")
@@ -750,11 +829,31 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Evaluate gates and print decisions without dispatching")
     args = parser.parse_args()
 
-    res = run_project_loop(
-        workspace_root=Path(args.workspace),
-        config_path=Path(args.config) if args.config else None,
-        dry_run=bool(args.dry_run),
-    )
+    if args.dry_run:
+        res = run_project_loop(
+            workspace_root=Path(args.workspace),
+            config_path=Path(args.config) if args.config else None,
+            dry_run=True,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    # Hourly task and a manual panel/Telegram start may coincide: one loop at a time (INC-038).
+    lock = _acquire_loop_lock(Path(args.workspace), Path(args.config) if args.config else None)
+    if lock is None:
+        print(json.dumps({"ok": True, "action": "skipped_loop_running"}))
+        return 0
+    try:
+        res = run_project_loop(
+            workspace_root=Path(args.workspace),
+            config_path=Path(args.config) if args.config else None,
+            dry_run=False,
+        )
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
 
