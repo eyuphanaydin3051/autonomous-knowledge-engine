@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List
@@ -81,6 +82,47 @@ class SupervisorTest(unittest.TestCase):
         vals = [next(gen) for _ in range(10)]
         self.assertEqual(vals[-1], 300)
         self.assertEqual(max(vals), 300)
+
+
+class RealPtbDnsFailureTest(unittest.TestCase):
+    """19.12.2026: start-up `getaddrinfo failed` killed the bot. With a real PTB app whose API
+    host does not resolve, the supervised process must stay alive (keeps retrying)."""
+
+    SCRIPT = (
+        "import sys, logging\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "logging.basicConfig(level=logging.WARNING)\n"
+        "import socket\n"
+        "def _fail(*a, **k):\n"
+        "    raise socket.gaierror(11001, 'getaddrinfo failed')\n"
+        "socket.getaddrinfo = _fail\n"
+        "from telegram.ext import Application\n"
+        "from tgbot.runtime import supervisor\n"
+        "def build():\n"
+        "    return (Application.builder().token('123456:TESTTOKENTESTTOKENTESTTOKEN')\n"
+        "            .base_url('https://api.telegram.invalid/bot').connect_timeout(2).build())\n"
+        "sys.exit(supervisor.run_forever(build_app=build, poll_interval=1, wait_network=lambda: True))\n"
+    )
+
+    def test_unresolvable_api_host_does_not_end_process(self) -> None:
+        import subprocess as sp
+
+        proc = sp.Popen([sys.executable, "-c", self.SCRIPT, str(Path(__file__).resolve().parents[1])], stdout=sp.DEVNULL, stderr=sp.PIPE)
+        try:
+            time.sleep(10)
+            self.assertIsNone(proc.poll(), "bot process exited on a DNS failure")
+        finally:
+            proc.kill()
+            proc.communicate(timeout=10)
+
+    def test_probe_reports_dns_failure(self) -> None:
+        import socket
+
+        def _fail(*_a: Any, **_k: Any) -> Any:
+            raise socket.gaierror(11001, "getaddrinfo failed")
+
+        with mock.patch.object(network.socket, "getaddrinfo", _fail):
+            self.assertTrue(str(network.probe("api.telegram.org", 443, timeout=2)).startswith("DNS"))
 
 
 class LockTest(unittest.TestCase):
