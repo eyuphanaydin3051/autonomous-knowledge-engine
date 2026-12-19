@@ -199,10 +199,17 @@ class FakeBot:
         self.actions: List[Any] = []
         self.deleted: List[Any] = []
         self._next = 1000
+        self.fail_sends = 0
+        self.fail_with: BaseException = RuntimeError("unset")
+        self.send_kwargs: List[Any] = []
 
-    async def send_message(self, chat_id: Any, text: str, reply_markup: Any = None) -> FakeSent:
+    async def send_message(self, chat_id: Any, text: str, reply_markup: Any = None, **kw: Any) -> FakeSent:
+        if self.fail_sends > 0:
+            self.fail_sends -= 1
+            raise self.fail_with
         self._next += 1
         self.sent.append(("send", chat_id, text, reply_markup))
+        self.send_kwargs.append(kw)
         return FakeSent(message_id=self._next)
 
     async def send_chat_action(self, chat_id: Any, action: str) -> None:
@@ -222,6 +229,9 @@ class FakeMsg:
         self.docs: List[str] = []
 
     async def reply_text(self, text: str, reply_markup: Any = None) -> FakeSent:
+        if self.bot.fail_sends > 0:
+            self.bot.fail_sends -= 1
+            raise self.bot.fail_with
         self.bot._next += 1
         self.bot.sent.append(("reply", self.message_id, text, reply_markup))
         return FakeSent(message_id=self.bot._next)
@@ -409,9 +419,12 @@ class HandlersTest(unittest.TestCase):
         import json
 
         rows = [json.loads(l) for l in (self.sb.state / "telegram-messages.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(rows[-1]["event"], "command")
-        self.assertEqual(rows[-1]["request"]["command"], "durum")
-        self.assertEqual(rows[-1]["response"]["meta"]["intent"], "x")
+        self.assertEqual([r["event"] for r in rows[-3:]], ["received", "command", "delivery"])
+        self.assertEqual(rows[-3]["request"]["kind"], "command")
+        self.assertEqual(rows[-2]["request"]["command"], "durum")
+        self.assertEqual(rows[-2]["response"]["meta"]["intent"], "x")
+        self.assertEqual(rows[-1]["delivery"]["outcome"], "sent")
+        self.assertEqual(rows[-1]["message_id"], 50)
 
     def test_callback_answer_and_edit(self) -> None:
         self._patch("handle_callback", lambda data, **kw: {"ok": True, "text": "yenilendi", "message": "ok", "edit_message": True})
@@ -434,6 +447,133 @@ class HandlersTest(unittest.TestCase):
                 commands |= set(getattr(hd, "commands", ()) or ())
         self.assertTrue(set(action_router.TIER1_COMMANDS) <= commands)
         self.assertTrue(app.error_handlers)
+
+
+class SendingTest(unittest.TestCase):
+    """19.12.2026: replies and the queued notice were lost silently during connection drops."""
+
+    def setUp(self) -> None:
+        from tgbot.runtime import sending
+
+        self.sending = sending
+        self._delays = sending.RETRY_DELAYS
+        self._ndelays = sending.NOTICE_RETRY_DELAYS
+        sending.RETRY_DELAYS = (0.0, 0.0, 0.0)
+        sending.NOTICE_RETRY_DELAYS = (0.0,)
+        sending.OUTBOX.clear()
+        logging.disable(logging.CRITICAL)
+        self.sb = H.Sandbox()
+        self.delivery = Delivery(
+            self.sb.state, register_dev_msg=lambda *a: None, register_agent_msg=lambda *a: None,
+            schedule_restart=lambda **k: None, markup=lambda b: ("MARKUP", b) if b else None,
+        )
+
+    def tearDown(self) -> None:
+        self.sending.RETRY_DELAYS = self._delays
+        self.sending.NOTICE_RETRY_DELAYS = self._ndelays
+        self.sending.OUTBOX.clear()
+        logging.disable(logging.NOTSET)
+        self.sb.cleanup()
+
+    @staticmethod
+    def _net_error() -> BaseException:
+        from telegram.error import NetworkError  # type: ignore
+
+        return NetworkError("httpx.ConnectError: [Errno 11001] getaddrinfo failed")
+
+    def test_transient_error_is_retried(self) -> None:
+        bot = FakeBot()
+        bot.fail_sends, bot.fail_with = 2, self._net_error()
+        msg = FakeMsg(bot, "soru", message_id=813)
+        rep = asyncio.run(self.delivery.deliver({"ok": True, "text": "yanıt"}, bot=bot, chat_id=7, reply_to=msg))
+        self.assertEqual(len(rep["sent"]), 1)
+        self.assertIsNone(rep["parked"])
+        self.assertEqual(bot.sent[-1][2], "yanıt")
+
+    def test_rejected_request_is_not_retried(self) -> None:
+        from telegram.error import BadRequest  # type: ignore
+
+        calls: List[int] = []
+
+        async def call() -> None:
+            calls.append(1)
+            raise BadRequest("message is too long")
+
+        with self.assertRaises(BadRequest):
+            asyncio.run(self.sending.with_retry(call, "x"))
+        self.assertEqual(len(calls), 1)
+
+    def test_lost_reply_is_parked_and_sent_late(self) -> None:
+        bot = FakeBot()
+        bot.fail_sends, bot.fail_with = 99, self._net_error()
+        msg = FakeMsg(bot, "XE 303 projesi ne durumda", message_id=813)
+        res = {"ok": True, "text": "XE 303 durumu", "buttons": [[{"text": "A", "callback_data": "x"}]]}
+        rep = asyncio.run(self.delivery.deliver(res, bot=bot, chat_id=7, reply_to=msg))
+        self.assertEqual(rep["sent"], [])
+        self.assertIn(rep["parked"], self.sending.OUTBOX)
+        item = self.sending.OUTBOX[rep["parked"]]
+        self.assertEqual((item["chat_id"], item["reply_to"], item["chunks"]), (7, 813, ["XE 303 durumu"]))
+
+        # still offline: stays parked
+        self.assertEqual(asyncio.run(self.sending.flush_outbox(bot, lambda b: b)), 0)
+        self.assertEqual(len(self.sending.OUTBOX), 1)
+        # back online: sent once, marked late, as a reply, with its buttons
+        bot.fail_sends = 0
+        self.assertEqual(asyncio.run(self.sending.flush_outbox(bot, lambda b: ("MARKUP", b))), 1)
+        self.assertEqual(len(self.sending.OUTBOX), 0)
+        _, chat, text, markup = bot.sent[-1]
+        self.assertEqual(chat, 7)
+        self.assertTrue(text.startswith(self.sending.LATE_PREFIX) and text.endswith("XE 303 durumu"))
+        self.assertEqual(markup[0], "MARKUP")
+        self.assertEqual(bot.send_kwargs[-1]["reply_parameters"].message_id, 813)
+
+        import json
+
+        rows = [json.loads(l) for l in (self.sb.state / "telegram-messages.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[-1]["delivery"]["outcome"], "parked")
+
+    def test_queued_notice_failure_is_logged_not_fatal(self) -> None:
+        from tgbot.runtime.ptb_app import BotHandlers
+
+        h = BotHandlers(self._cfg())
+        bot = FakeBot()
+        bot.fail_sends, bot.fail_with = 99, self._net_error()
+
+        async def scenario() -> None:
+            async with h.gate.work(7):
+                waiter = asyncio.ensure_future(h._as_work(7, bot, lambda: asyncio.sleep(0)))
+                await asyncio.sleep(0.05)
+            await asyncio.wait_for(waiter, timeout=5)
+
+        asyncio.run(scenario())
+        import json
+
+        rows = [json.loads(l) for l in (self.sb.state / "telegram-messages.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[-1]["event"], "queued_notice")
+        self.assertEqual(rows[-1]["delivery"]["outcome"], "failed")
+
+    def _cfg(self) -> Any:
+        return {
+            "telegram": {"stale_command_minutes": 15},
+            "dashboard": {"base_url": "http://127.0.0.1:9"},
+            "state_dir": self.sb.state,
+            "workspace_root": self.sb.ws,
+            "env": {"allowed_user_id_raw": str(H.USER_ID), "bot_token": "000000:TEST"},
+        }
+
+    def test_outbox_survives_restart(self) -> None:
+        from tgbot.state import store
+
+        store.configure(self.sb.state)
+        try:
+            key = self.sending.park(7, 813, ["a", "b"], None, "NetworkError")
+            store.unconfigure()
+            self.sending.OUTBOX.clear()
+            store.configure(self.sb.state)
+            self.assertEqual(self.sending.OUTBOX[key]["chunks"], ["a", "b"])
+        finally:
+            self.sending.OUTBOX.clear()
+            store.unconfigure()
 
 
 class LoggingTest(unittest.TestCase):

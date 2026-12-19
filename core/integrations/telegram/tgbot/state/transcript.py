@@ -1,4 +1,9 @@
-"""Append-only chat log `telegram-messages.jsonl` (schema unchanged since TG-002; /temizle never deletes it)."""
+"""Append-only chat log `telegram-messages.jsonl` (/temizle never deletes it).
+
+Events: `received` (written on arrival, before any work: Telegram send time, queued flag),
+`command` / `text` / `callback` / `media_qa` (request + response, written when the answer is
+ready), `delivery` (what reached Telegram: bot message ids, or the outbox key when it did not),
+`queued_notice`. Older rows only have the request/response events (TG-002 schema)."""
 
 from __future__ import annotations
 
@@ -48,6 +53,7 @@ def build_record(
     res: Optional[Dict[str, Any]],
     elapsed_ms: Optional[int] = None,
     now: Optional[datetime] = None,
+    delivery: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     resp_payload: Optional[Dict[str, Any]] = None
     if isinstance(res, dict):
@@ -58,7 +64,7 @@ def build_record(
             resp_payload["buttons"] = labels
         if meta:
             resp_payload["meta"] = meta
-    return {
+    record = {
         "ts": (now or datetime.now()).astimezone().isoformat(timespec="seconds"),
         "event": event,
         "user_id": user_id,
@@ -68,6 +74,9 @@ def build_record(
         "request": request,
         "response": resp_payload,
     }
+    if delivery is not None:
+        record["delivery"] = delivery
+    return record
 
 
 def append(state_dir: Any, **kwargs: Any) -> None:

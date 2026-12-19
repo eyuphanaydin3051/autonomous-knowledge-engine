@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import tg_formatter
+from tgbot.runtime import sending
+from tgbot.state import transcript
 
 logger = logging.getLogger("ake.telegram.bot")
 
@@ -104,8 +106,12 @@ class Delivery:
         reply_to: Any = None,
         query: Any = None,
         default_text: str = "",
-    ) -> None:
+    ) -> Dict[str, Any]:
+        """Send the result. Returns {"sent": [bot message ids], "parked": outbox key or None}."""
         markup = self.markup(res.get("buttons"))
+        report: Dict[str, Any] = {"sent": [], "parked": None}
+        reply_id = getattr(reply_to, "message_id", None) if reply_to is not None else None
+        target_chat = chat_id if chat_id is not None else getattr(reply_to, "chat_id", None)
         chunks = chunk_text(result_text(res, default_text))
         dev_sid = str(res.get("dev_session_id") or "").strip()
         agent_cid = str(res.get("agent_conversation_id") or "").strip()
@@ -113,8 +119,17 @@ class Delivery:
         if res.get("clear_chat") and chat_id is not None:
             await self.clear_recent(bot, chat_id, int(getattr(reply_to, "message_id", 0) or 0))
             for idx, chunk in enumerate(chunks):
-                await bot.send_message(chat_id=chat_id, text=chunk, reply_markup=markup if idx == len(chunks) - 1 else None)
-            return
+                rm = markup if idx == len(chunks) - 1 else None
+                try:
+                    sent = await sending.with_retry(
+                        lambda c=chunk, m=rm: bot.send_message(chat_id=chat_id, text=c, reply_markup=m), "send"
+                    )
+                except Exception as exc:
+                    report["parked"] = sending.park(chat_id, None, chunks[idx:], res.get("buttons"), f"{type(exc).__name__}: {exc}")
+                    break
+                report["sent"].append(getattr(sent, "message_id", None))
+            self._record(target_chat, reply_id, report)
+            return report
 
         edited = False
         if query is not None and res.get("edit_message") and len(chunks) == 1:
@@ -130,11 +145,20 @@ class Delivery:
         if not edited and (reply_to is not None or chat_id is not None):
             for idx, chunk in enumerate(chunks):
                 rm = markup if idx == len(chunks) - 1 else None
-                if reply_to is not None:
-                    sent = await reply_to.reply_text(chunk, reply_markup=rm)
-                else:
-                    sent = await bot.send_message(chat_id=chat_id, text=chunk, reply_markup=rm)
+                try:
+                    if reply_to is not None:
+                        sent = await sending.with_retry(lambda c=chunk, m=rm: reply_to.reply_text(c, reply_markup=m), "reply")
+                    else:
+                        sent = await sending.with_retry(
+                            lambda c=chunk, m=rm: bot.send_message(chat_id=chat_id, text=c, reply_markup=m), "send"
+                        )
+                except Exception as exc:
+                    report["parked"] = sending.park(
+                        target_chat, reply_id, chunks[idx:], res.get("buttons"), f"{type(exc).__name__}: {exc}"
+                    )
+                    break
                 mid = getattr(sent, "message_id", None) if sent is not None else None
+                report["sent"].append(mid)
                 if dev_sid and mid is not None:
                     self.register_dev_msg(self.state_dir, dev_sid, mid)
                 if agent_cid and mid is not None:
@@ -143,8 +167,11 @@ class Delivery:
         doc_path = res.get("send_document_path")
         if doc_path and reply_to is not None and Path(str(doc_path)).is_file():
             try:
-                with open(str(doc_path), "rb") as fh:
-                    await reply_to.reply_document(document=fh, filename=Path(str(doc_path)).name)
+                async def _doc() -> Any:
+                    with open(str(doc_path), "rb") as fh:
+                        return await reply_to.reply_document(document=fh, filename=Path(str(doc_path)).name)
+
+                await sending.with_retry(_doc, "document")
             except Exception as exc:
                 logger.warning("Failed to send document '%s': %s", doc_path, exc)
 
@@ -154,3 +181,25 @@ class Delivery:
                 restart_dashboard=bool(res.get("restart_dashboard")),
                 delay_sec=3,
             )
+        if chunks and (reply_to is not None or chat_id is not None or edited):
+            self._record(target_chat, reply_id, report, edited=edited)
+        return report
+
+    def _record(self, chat_id: Any, reply_id: Any, report: Dict[str, Any], edited: bool = False) -> None:
+        if report.get("parked"):
+            outcome = "parked"
+        elif edited:
+            outcome = "edited"
+        else:
+            outcome = "sent"
+            logger.info("Reply to msg %s delivered as bot msg(s) %s", reply_id, report.get("sent"))
+        transcript.append(
+            self.state_dir,
+            event="delivery",
+            user_id=None,
+            chat_id=chat_id,
+            message_id=reply_id,
+            request={"reply_to": reply_id},
+            res=None,
+            delivery={"outcome": outcome, "sent": report.get("sent"), "parked": report.get("parked")},
+        )
