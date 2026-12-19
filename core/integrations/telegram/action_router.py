@@ -365,11 +365,11 @@ def _match_model_preset_query(query: str) -> Optional[Tuple[str, str]]:
             return mid, lbl
     if "neon" in q:
         return _CHAT_MODEL_BY_KEY["n_med"]
-    via_cc = ("claude code" in q) or ("claude.exe" in q) or q.startswith("claude:") or ("cc" in q.split())
+    # Claude runs only through Claude Code (claude.exe); the old agy presets o_med/s_high are gone.
     if "opus" in q:
-        return _CHAT_MODEL_BY_KEY["cc_o" if via_cc else "o_med"]
+        return _CHAT_MODEL_BY_KEY["cc_o"]
     if "sonnet" in q:
-        return _CHAT_MODEL_BY_KEY["cc_s" if via_cc else "s_high"]
+        return _CHAT_MODEL_BY_KEY["cc_s"]
     if ("helium" in q or "hydrogen" in q) and ("high" in q or "yüksek" in q or "yuksek" in q):
         return _CHAT_MODEL_BY_KEY["h_high"]
     if "helium" in q or "hydrogen" in q or "hızlı" in q or "hizli" in q or "default" in q or "varsay" in q:
