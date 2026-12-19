@@ -553,7 +553,7 @@ def build_dev_prompt(
             "Rules reminder:\n"
             "- If you still need clarification or approval before editing, start your reply with `[SORU]` and numbered options (`1) ...`, `2) ...`).\n"
             f"- Otherwise execute the requested fix/feature, run `python -m py_compile` / unit tests to verify, and update `{workspace_root}\\.agent\\skills\\telegram-bot-bakim\\SKILL.md` (or `akademik-izleyici-bakim\\SKILL.md`) if relevant.\n"
-            "- CRITICAL SELF-RESTART RULE: Do NOT kill `bot.py` (`ODTU_Telegram_Bot`) synchronously inside your turn (or your Telegram reply will be cut off!). If `bot.py` or `action_router.py` changed, end your response with `[RESTART_BOT]` on its own line; if `audit_api.py` or `notifier.py` changed, end with `[RESTART_DASHBOARD]`. The bot host will send your reply FIRST and then safely restart itself.\n"
+            "- CRITICAL SELF-RESTART RULE: Do NOT kill `bot.py` (`ODTU_Telegram_Bot`) synchronously inside your turn (or your Telegram reply will be cut off!). If `bot.py`, `action_router.py` or anything under `tgbot/` changed, end your response with `[RESTART_BOT]` on its own line; if `audit_api.py` or `notifier.py` changed, end with `[RESTART_DASHBOARD]`. The bot host will send your reply FIRST and then safely restart itself.\n"
             "- TELEGRAM FORMATTING: Plain Turkish text, no `file:///` links, no raw LaTeX.\n"
         )
 
@@ -570,7 +570,7 @@ def build_dev_prompt(
         "TWO-WAY INTERACTION PROTOCOL:\n"
         "1. If the user's request is ambiguous, risky, or has design choices, DO NOT edit files yet. Start your response with `[SORU]` on the first line, ask concise questions with numbered options (`1) ...`, `2) ...`), and stop — the user will reply right from Telegram and resume this exact conversation.\n"
         "2. If the request is clear, diagnose (check `telegram-messages.jsonl`, `telegram-bot.log`, code), apply clean edits, verify with `python -m py_compile` / unit tests, and update the relevant `SKILL.md` incident/feature log.\n"
-        "3. CRITICAL SELF-RESTART RULE: NEVER kill the running `bot.py` process directly inside your turn, otherwise your final reply won't reach Telegram! Instead, if you edited `bot.py` or `action_router.py` or `tg_formatter.py`, put `[RESTART_BOT]` on the very last line of your response. If you edited `audit_api.py` or `notifier.py` or `server.py`, put `[RESTART_DASHBOARD]` on the very last line. The host will deliver your reply first and then trigger a safe delayed restart.\n"
+        "3. CRITICAL SELF-RESTART RULE: NEVER kill the running `bot.py` process directly inside your turn, otherwise your final reply won't reach Telegram! Instead, if you edited `bot.py`, `action_router.py`, `tg_formatter.py` or anything under `tgbot/`, put `[RESTART_BOT]` on the very last line of your response. If you edited `audit_api.py` or `notifier.py` or `server.py`, put `[RESTART_DASHBOARD]` on the very last line. The host will deliver your reply first and then trigger a safe delayed restart.\n"
         "4. TELEGRAM FORMATTING: Reply concisely in Turkish plain text (no `file:///` links, no raw LaTeX).\n\n"
         f"User request:\n{user_message.strip()}\n"
     )
