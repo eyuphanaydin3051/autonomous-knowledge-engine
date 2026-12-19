@@ -462,7 +462,7 @@ function Assert-SyncStableOrRecord([string]$CourseName, [System.IO.FileInfo]$Fil
 }
 
 function Get-ClassOverride([System.IO.FileInfo]$FileInfo) {
-    # siniflandirma-kapisi.py'nin (Hydrogen / kullanici karari) yazdigi tur: "Odev" | "DersNotu" | $null
+    # siniflandirma-kapisi.py'nin (Helium / kullanici karari) yazdigi tur: "Odev" | "DersNotu" | $null
     try {
         $ovPath = Join-Path $ScriptDir "siniflandirma-override.json"
         if (-not (Test-Path -LiteralPath $ovPath)) { return $null }
@@ -488,13 +488,13 @@ function Test-IsTopicFile([System.IO.FileInfo]$FileInfo) {
     return (($FileInfo.BaseName -notmatch $HomeworkPattern) -and ($FileInfo.BaseName -notmatch $ProjectSkipPattern))
 }
 
-function Invoke-ClassificationGate([int]$MaxHydrogen = 4) {
-    # Yeni ham dosyalari islenmeden once siniflandirir (0-token sinyaller + Hydrogen hakem).
+function Invoke-ClassificationGate([int]$MaxHelium = 4) {
+    # Yeni ham dosyalari islenmeden once siniflandirir (0-token sinyaller + Helium hakem).
     if ($DryRun) { return }
     $gate = Join-Path $RootDir ".agent\scripts\siniflandirma-kapisi.py"
     if (-not (Test-Path -LiteralPath $gate)) { return }
     try {
-        $raw = & python $gate aday --root "$RootDir" --state "$ScriptDir" --limit $MaxHydrogen 2>$null
+        $raw = & python $gate aday --root "$RootDir" --state "$ScriptDir" --limit $MaxHelium 2>$null
         $res = ($raw -join "`n") | ConvertFrom-Json
         foreach ($l in @($res.loglar)) { if ($l) { Write-Log $l } }
         foreach ($b in @($res.bildirimler)) { if ($b) { Send-AkeNotification -Config $Cfg -EventType $b.olay -Title $b.baslik -Message $b.mesaj } }
@@ -503,7 +503,7 @@ function Invoke-ClassificationGate([int]$MaxHydrogen = 4) {
             if (-not $job) { continue }
             if (Test-PauseRequested) { break }
             $script:CurrentTelemetrySkill = "siniflandirma"
-            try { [void](Invoke-HydrogenLowAgy $job.prompt $job.etiket 6) } finally { $script:CurrentTelemetrySkill = "" }
+            try { [void](Invoke-HeliumLowAgy $job.prompt $job.etiket 6) } finally { $script:CurrentTelemetrySkill = "" }
             $asked++
         }
         if ($asked -gt 0 -or @($res.hydrogen).Count -eq 0) {
@@ -972,7 +972,7 @@ function Invoke-QuotaProbe {
         }
     }
 
-    $probeModel = if ($Cfg.Models.LightPrimary) { [string]$Cfg.Models.LightPrimary } else { "gemini-4-hydrogen-low" }
+    $probeModel = if ($Cfg.Models.LightPrimary) { [string]$Cfg.Models.LightPrimary } else { "gemini-helium-low" }
     $argStr = '-p "Reply with OK." --model ' + $probeModel + ' --output-format json'
     $code = 1
     $stdOut = ""
@@ -1474,11 +1474,11 @@ function Invoke-AuditBrainAgy([string]$PromptText, [string]$TargetDesc = "", [st
     return (Invoke-GeminiWithExternalFallbacks $Cfg.Models.AuditPrimary $Cfg.Models.AuditFallbacks $PromptText $TargetDesc 45 $ReportPathForRetry)
 }
 
-function Invoke-HydrogenStandardAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 20) {
+function Invoke-HeliumStandardAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 20) {
     return (Invoke-GeminiWithExternalFallbacks $Cfg.Models.StandardPrimary $Cfg.Models.StandardFallbacks $PromptText $TargetDesc $TimeoutMinutes "")
 }
 
-function Invoke-HydrogenLowAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 20) {
+function Invoke-HeliumLowAgy([string]$PromptText, [string]$TargetDesc = "", [int]$TimeoutMinutes = 20) {
     return (Invoke-GeminiWithExternalFallbacks $Cfg.Models.LightPrimary $Cfg.Models.LightFallbacks $PromptText $TargetDesc $TimeoutMinutes "")
 }
 
@@ -1563,7 +1563,7 @@ function Run-TerminologyAudit(
     $totalBatches = if ($promptItems.Count -gt 0) { [int][Math]::Ceiling($promptItems.Count / [double]$batchSize) } else { 0 }
 
     if ($totalBatches -gt 0) {
-        Write-Stage 2 3 25 "Hydrogen Low Karar Turu" "$($promptItems.Count) tekil madde ($totalBatches paket) + $autoCount 0-token mekanik kural..."
+        Write-Stage 2 3 25 "Helium Low Karar Turu" "$($promptItems.Count) tekil madde ($totalBatches paket) + $autoCount 0-token mekanik kural..."
     } else {
         Write-Stage 2 3 60 "0-Token Hızlı Yol" "Tüm $autoCount madde kesin kurallarla 0 token olarak çözüldü; LLM atlanıyor."
     }
@@ -1580,9 +1580,9 @@ function Run-TerminologyAudit(
         $batchPct = [int][Math]::Min(82, 25 + [Math]::Floor((55.0 * $b) / [Math]::Max(1, $totalBatches)))
         $sampleCourses = (@($slice | ForEach-Object { $_.course } | Sort-Object -Unique) -join ", ")
         Update-LiveRunState -State "running" -Step 2 -TotalSteps 3 -Percent $batchPct `
-            -StageTitle "Hydrogen Low Karar Turu (Paket $batchNum/$totalBatches)" `
+            -StageTitle "Helium Low Karar Turu (Paket $batchNum/$totalBatches)" `
             -StageDetail "$($slice.Count) madde değerlendiriliyor ($sampleCourses) — toplam karar: $($allDecisions.Count)/$($promptItems.Count)" `
-            -ActiveModel "gemini-4-hydrogen-low" `
+            -ActiveModel "gemini-helium-low" `
             -ActiveTarget "Terminoloji Paket $batchNum/$totalBatches ($sampleCourses)" `
             -EventLine "Paket $batchNum/$totalBatches başlatıldı ($($slice.Count) madde)"
 
@@ -1635,7 +1635,7 @@ Cikti formati (yalnizca JSON dizisi, baska metin yazma):
                 Write-Log "[TERMINOLOJI_UYARI] Paket $batchNum JSON parse edilemedi: $($_.Exception.Message)"
             }
         } else {
-            Write-Log "[TERMINOLOJI_UYARI] Paket $batchNum Hydrogen Low karari alinamadi."
+            Write-Log "[TERMINOLOJI_UYARI] Paket $batchNum Helium Low karari alinamadi."
         }
     }
 
@@ -1657,7 +1657,7 @@ Cikti formati (yalnizca JSON dizisi, baska metin yazma):
         --queue $TermQueueFile `
         --decisions $TermDecisionsFile `
         --report $termReportPath `
-        --model "gemini-4-hydrogen-low" 2>&1
+        --model "gemini-helium-low" 2>&1
 
     if ($LASTEXITCODE -ne 0) {
         Write-Log "[TERMINOLOJI_HATA] Python apply hatasi: $($applyOut -join ' ')"
@@ -1860,7 +1860,7 @@ function Compile-LatexZeroToken([string]$TexPath, [string]$TargetDesc = "") {
             $retriesUsed = 1
             Write-Log "[LATEX_0_TOKEN_DUZELTME] pdflatex hatasi, kisa duzeltme turu aciliyor -> $TargetDesc"
             $fixPrompt = "Su LaTeX dosyasinda derleme hatasi olustu: $TexPath. Hata ozeti: $errOut. Sadece hatayi duzeltip $TexPath dosyasini guncelle; pdflatex calistirma."
-            if (-not (Invoke-HydrogenLowAgy $fixPrompt "$TargetDesc (LaTeX Duzeltme)" 10)) {
+            if (-not (Invoke-HeliumLowAgy $fixPrompt "$TargetDesc (LaTeX Duzeltme)" 10)) {
                 $swPdf.Stop()
                 Write-AkeTelemetry -Config $Cfg -Course $Course -Skill "latex-formatter" -Model "pdflatex" -FallbackUsed $false -DurationSec $swPdf.Elapsed.TotalSeconds -PdfRetries $retriesUsed -Status "compile_failed" -Target $TargetDesc
                 Send-AkeNotification -Config $Cfg -EventType "pdflatex_failed" -Title "LaTeX Derleme Hatası" -Message "pdflatex başarısız (düzeltme de yapılamadı): $($texFile.Name) | Hedef: $TargetDesc"
@@ -2340,7 +2340,7 @@ function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
                   "Ciktinda 2-3 satirla verdigin karari (Ders, Tur, Hedef Yol) ozetle." + $triageHint
 
         Write-Log "[TRIYAJ_BASLADI] ($($item.Scope)) $courseLabel / $($f.Name)"
-        if (Invoke-HydrogenStandardAgy $prompt "Triyaj: $courseLabel / $($f.Name)" 15) {
+        if (Invoke-HeliumStandardAgy $prompt "Triyaj: $courseLabel / $($f.Name)" 15) {
             Add-TriageRecord $f.Name $f.Length $courseLabel "Triaged"
             Write-Log "[TRIYAJ_TAMAMLANDI] $courseLabel / $($f.Name)"
             $done++
@@ -2739,7 +2739,7 @@ function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$Targe
         $p2 = "Tamamlanmis odev cozumu: $mdPath. '$SkillLatexPath' kurallarini uygula (preambulde \renewcommand{\familydefault}{\sfdefault}, \begin{document} sonrasi \sffamily, \pagestyle{empty}, duzyazida gereksiz \texttt yok). Eger $odevDir\grafikler\ altinda MATLAB figurleri varsa \usepackage{graphicx} ile tam yolla gom; $mdPath icindeki MATLAB kodunu \usepackage{listings}, \usepackage{matlab-prettifier}, \usepackage{upquote} ile (style=Matlab-editor, upquote=true, columns=fullflexible, numbers=none, frame=none, breaklines=true) ekle. SADECE $texPath dosyasini yaz; pdflatex calistirma ve dosya tasima (sistem 0 tokenla derleyecek)."
         $script:CurrentTelemetrySkill = "latex-formatter"
         try {
-            if (Invoke-HydrogenLowAgy $p2 "$CourseName / $($TargetFile.Name) (Asama 2 PDF)" 20) {
+            if (Invoke-HeliumLowAgy $p2 "$CourseName / $($TargetFile.Name) (Asama 2 PDF)" 20) {
                 $pdfCompiled = Compile-LatexZeroToken $texPath "$CourseName / $($TargetFile.Name)"
                 if ($pdfCompiled) {
                     Send-AkeNotification -Config $Cfg -EventType "homework_completed" -Title "Ödev Tamamlandı ($CourseName)" -Message "$CourseName / $($TargetFile.Name) çözümü ve PDF çıktısı hazır."
@@ -2785,7 +2785,7 @@ function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
                 Save-FileStatuses
             }
             $prompt = "${wfHint}'$SkillSummaryPath' ve '$SkillLatexPath' becerilerindeki kurallari eksiksiz uygula (ders: $c, hedef: $targetName). En fazla 1 dosya isle ve pdflatex ile 2 kez derleyerek PDF uret." + $topicHint
-            if (-not (Invoke-HydrogenStandardAgy $prompt "$c / $targetName" 20)) {
+            if (-not (Invoke-HeliumStandardAgy $prompt "$c / $targetName" 20)) {
                 return $processed
             }
             $processed++
@@ -3147,7 +3147,7 @@ function Run-DailyAudit {
         Write-Log "Son 24 saatte yeni dosya, mekanik sorun ve denetlenmemis diyagram/rapor dosyasi bulunamadi, gece denetimi atlandi; yalnizca ozet PDF uretilecek."
         Write-Stage 5 5 85 "Günlük Özet PDF Üretimi" "Son 24 saatte sorun yok; kısa Günlük Özet PDF derleniyor ($dateTag)..."
         $quietPrompt = "Son 24 saatte ($dateTag) yeni dokuman uretilmedi. '$SkillLatexPath' kurallarina uygun (\usepackage{lmodern}, \usepackage{hyperref}, \begin{document} sonrasi \sffamily) kisa bir Gunluk Ozet .tex dosyasini $summaryTex yoluna yaz, $ScriptDir icinde pdflatex ile 2 kez derleyip PDF olustur, olusan PDF'i '$summaryPdf' yoluna tasi ve $ScriptDir icindeki gecici .aux/.log/.out/.toc/.tex dosyalarini sil."
-        $sumOk = Invoke-HydrogenStandardAgy $quietPrompt "Gunluk Ozet PDF ($dateTag)" 20
+        $sumOk = Invoke-HeliumStandardAgy $quietPrompt "Gunluk Ozet PDF ($dateTag)" 20
         if ($sumOk -and (Test-Path -LiteralPath $summaryPdf)) {
             $script:LiveSummary = "Gece denetimi tamamlandı: sorun bulunmadı, $summaryPdf üretildi."
             Write-Log "[GUNLUK_OZET_HAZIR] $summaryPdf"
@@ -3207,7 +3207,7 @@ Gorevin (ONCELIK SIRASIYLA):
    - latex-formatter: hyperref/lmodern/\renewcommand{\familydefault}{\sfdefault}/\sffamily/\tableofcontents eksigi, fazladan 'Ana Baslik Haritasi' tekrari, eksik TAMAMLANDI etiketi, eksik PDF veya artan gecici dosya var mi?
 3. Bulgularini $reportPath dosyasina iki net bolum halinde yaz:
    - ## Kontrolden Sorunsuz Gecen Dosyalar (her dosya adi + neden gectigi)
-   - ## Revize Gerektiren Dosyalar (sorunlu dosya yoksa 'Yok' yaz; varsa her dosya icin tam dosya yolu + yapilacak duzeltmeyi net yaz + "Onerilen model:" satiri: konu anlatimi/odev/LaTeX/diyagram icin agy (Neon veya Hydrogen), proje klasoru (04_Proje) dosyalari icin Claude Opus)
+   - ## Revize Gerektiren Dosyalar (sorunlu dosya yoksa 'Yok' yaz; varsa her dosya icin tam dosya yolu + yapilacak duzeltmeyi net yaz + "Onerilen model:" satiri: konu anlatimi/odev/LaTeX/diyagram icin agy (Neon veya Helium), proje klasoru (04_Proje) dosyalari icin Claude Opus)
 4. Eger hicbir sorun yoksa raporun en sonuna <!-- SORUN_YOK --> ekle; duzeltme gereken maddeler varsa raporun en sonuna <!-- DENETIM_TAMAMLANDI --> ekle. Bu asamada dosyalari duzeltme, sadece denetim raporunu olustur.
 "@
 
@@ -3301,7 +3301,7 @@ $compileStepText
 "@
 
     Write-Stage 5 5 85 "Günlük Özet PDF Derleme" "Denetim sonuçları ve Günlük Özet PDF ($dateTag) derleniyor..."
-    $sumOk = Invoke-HydrogenStandardAgy $summaryPrompt "Gece PDF Derleme + Gunluk Ozet ($dateTag)" 25
+    $sumOk = Invoke-HeliumStandardAgy $summaryPrompt "Gece PDF Derleme + Gunluk Ozet ($dateTag)" 25
 
     if ($auditOk -and ((-not $needsRevision) -or $fixApplied -or $NightReportOnly)) {
         $auditModelUsed = if ($Cfg.Models.AuditPrimary) { [string]$Cfg.Models.AuditPrimary } else { "gemini-4-neon-medium" }
@@ -3528,7 +3528,7 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
                 $script:ActiveStagingDir = $topicJob.staging_dir
                 $script:CurrentTelemetrySkill = "summary-notes"
                 try {
-                    $okRun = if ($useLow) { Invoke-HydrogenLowAgy $prompt "$c / $($t.Name)" 20 } else { Invoke-HydrogenStandardAgy $prompt "$c / $($t.Name)" 20 }
+                    $okRun = if ($useLow) { Invoke-HeliumLowAgy $prompt "$c / $($t.Name)" 20 } else { Invoke-HeliumStandardAgy $prompt "$c / $($t.Name)" 20 }
                 } finally {
                     $script:CurrentTelemetrySkill = ""
                     $script:ActiveStagingDir = ""

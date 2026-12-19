@@ -623,42 +623,41 @@ def run_project_loop(
     # Gate 1b: No `claude.exe -p` is running -> prune any orphaned project queue entries
     pruned_stale = _prune_stale_project_queue_entries(state_dir, dry_run=dry_run)
 
-    # Gate 2: Live 0-token Claude `/usage` check
+    # Gate 2: Live 0-token Claude `/usage` check (only blocks claude:* stages; agy:* stages use agy quota)
     usage = _get_live_claude_usage(state_dir, claude_exe_cfg=claude_exe_cfg)
-    if not usage.get("installed") or not usage.get("logged_in"):
-        _log_line(state_dir, "[CLAUDE_OTURUM_YOK] Claude Code oturumu kapali veya kurulu degil; atlandi.")
-        return {"ok": False, "action": "skipped_no_auth", "usage": usage}
-    if usage.get("paused"):
-        _log_line(state_dir, f"[CLAUDE_BEKLEME] Rate-limit bekleme aktif (↻ {usage.get('pause_until')}); atlandi.")
-        return {"ok": True, "action": "skipped_rate_limit", "usage": usage}
-
+    claude_block_reason: Optional[str] = None
     sess_rem = usage.get("session_remaining_pct")
     week_rem = usage.get("weekly_remaining_pct")
     week_used = usage.get("weekly_used_pct")
     week_reset = str(usage.get("weekly_reset") or "").strip()
 
-    if sess_rem is None or week_rem is None or week_used is None:
-        # Fail closed: without real quota numbers neither the 5h/weekly floors nor the
-        # per-project ledger can be checked, so starting a job here is blind.
-        _log_line(state_dir, "[KOTA_OKUNAMADI] Claude /usage degerleri okunamadi; yeni proje baslatilmadi.")
-        return {"ok": True, "action": "skipped_usage_unknown", "usage": usage}
-
     tracker_path = state_dir / "proje-kota-takibi.json"
-    tracker = _load_or_roll_budget_tracker(tracker_path, week_reset, week_used)
-    if not dry_run:
-        _write_json(tracker_path, tracker)
-
-    _log_line(
-        state_dir,
-        f"[KOTA] Claude /usage -> 5s kalan: %{sess_rem} | Haftalik kalan: %{week_rem} (kullanilan %{week_used}, reset: {week_reset or '?'})",
-    )
-
-    if sess_rem is not None and int(sess_rem) < MIN_SESSION_REMAINING_PCT:
-        _log_line(state_dir, f"[KOTA_DUSUK_5S] 5 saatlik kalan (%{sess_rem}) < %{MIN_SESSION_REMAINING_PCT}; atlandi.")
-        return {"ok": True, "action": "skipped_5h_floor", "usage": usage}
-    if week_rem is not None and int(week_rem) < MIN_WEEKLY_REMAINING_PCT:
-        _log_line(state_dir, f"[KOTA_DUSUK_HAFTALIK] Haftalik kalan (%{week_rem}) < %{MIN_WEEKLY_REMAINING_PCT}; atlandi.")
-        return {"ok": True, "action": "skipped_weekly_floor", "usage": usage}
+    if not usage.get("installed") or not usage.get("logged_in"):
+        _log_line(state_dir, "[CLAUDE_OTURUM_YOK] Claude Code oturumu kapali veya kurulu degil (yalniz claude:* asamalari atlanir).")
+        claude_block_reason = "skipped_no_auth"
+        tracker = _read_json(tracker_path, {"projects": {}})
+    elif usage.get("paused"):
+        _log_line(state_dir, f"[CLAUDE_BEKLEME] Rate-limit bekleme aktif (↻ {usage.get('pause_until')}); yalniz claude:* asamalari atlanir.")
+        claude_block_reason = "skipped_rate_limit"
+        tracker = _read_json(tracker_path, {"projects": {}})
+    elif sess_rem is None or week_rem is None or week_used is None:
+        _log_line(state_dir, "[KOTA_OKUNAMADI] Claude /usage degerleri okunamadi (yalniz claude:* asamalari atlanir).")
+        claude_block_reason = "skipped_usage_unknown"
+        tracker = _read_json(tracker_path, {"projects": {}})
+    else:
+        tracker = _load_or_roll_budget_tracker(tracker_path, week_reset, week_used)
+        if not dry_run:
+            _write_json(tracker_path, tracker)
+        _log_line(
+            state_dir,
+            f"[KOTA] Claude /usage -> 5s kalan: %{sess_rem} | Haftalik kalan: %{week_rem} (kullanilan %{week_used}, reset: {week_reset or '?'})",
+        )
+        if int(sess_rem) < MIN_SESSION_REMAINING_PCT:
+            _log_line(state_dir, f"[KOTA_DUSUK_5S] 5 saatlik kalan (%{sess_rem}) < %{MIN_SESSION_REMAINING_PCT}; yalniz claude:* asamalari atlanir.")
+            claude_block_reason = f"claude_5s_dusuk:{sess_rem}%<{MIN_SESSION_REMAINING_PCT}%"
+        elif int(week_rem) < MIN_WEEKLY_REMAINING_PCT:
+            _log_line(state_dir, f"[KOTA_DUSUK_HAFTALIK] Haftalik kalan (%{week_rem}) < %{MIN_WEEKLY_REMAINING_PCT}; yalniz claude:* asamalari atlanir.")
+            claude_block_reason = f"claude_haftalik_dusuk:{week_rem}%<{MIN_WEEKLY_REMAINING_PCT}%"
 
     # Gate 3: Scan all `*/04_Proje/proje_kisitlari.json`
     today = date.today()
@@ -685,15 +684,8 @@ def run_project_loop(
 
         kisitlar = pdata.get("kisitlar") if isinstance(pdata.get("kisitlar"), dict) else {}
         cap_pct = int(kisitlar.get("claude_proje_butce_esigi_yuzde") or 50)
-        proj_tracked = tracker.get("projects", {}).get(course, {})
+        proj_tracked = (tracker.get("projects") or {}).get(course, {}) if isinstance(tracker, dict) else {}
         proj_used_week = int(proj_tracked.get("weekly_used_pct") or 0)
-        if proj_used_week >= (cap_pct + ROUNDING_TOLERANCE_PCT):
-            decisions.append({
-                "course": course,
-                "status": "skipped",
-                "reason": f"proje_haftalik_butce_doldu:{proj_used_week}%/{cap_pct}%",
-            })
-            continue
 
         cand, skip_reason = _select_candidate_phase(pdata, today, proj_used_week=proj_used_week, cap_pct=cap_pct)
         if not cand:
@@ -753,6 +745,27 @@ def run_project_loop(
                     "course": course,
                     "status": "skipped",
                     "reason": block,
+                    "faz_no": phase.get("faz_no"),
+                    "asama_no": stage.get("no") if stage is not None else None,
+                    "model": model,
+                })
+                continue
+        else:
+            if claude_block_reason:
+                decisions.append({
+                    "course": course,
+                    "status": "skipped",
+                    "reason": claude_block_reason,
+                    "faz_no": phase.get("faz_no"),
+                    "asama_no": stage.get("no") if stage is not None else None,
+                    "model": model,
+                })
+                continue
+            if proj_used_week >= (cap_pct + ROUNDING_TOLERANCE_PCT):
+                decisions.append({
+                    "course": course,
+                    "status": "skipped",
+                    "reason": f"proje_haftalik_butce_doldu:{proj_used_week}%/{cap_pct}%",
                     "faz_no": phase.get("faz_no"),
                     "asama_no": stage.get("no") if stage is not None else None,
                     "model": model,

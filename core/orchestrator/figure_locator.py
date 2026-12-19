@@ -16,7 +16,7 @@ Stage 2 (0-Token PyMuPDF Visual Scanner):
 Stage 3 (Numbered Cropped Collage):
     Crops candidate figure/issue regions with `fitz` and stitches them with
     `PIL` into a numbered collage (`#1`, `#2`, `#3`, ...) ready for lightweight
-    model (`standard_primary` / `hydrogen-medium`) pre-selection or human
+    model (`standard_primary` / `helium-medium`) pre-selection or human
     disambiguation.
 
 Stage 4 (Before/After PNG Proof & Pipeline):

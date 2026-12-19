@@ -640,6 +640,12 @@ def run_dev_turn(
         }
 
     existing_cid = str(rec.get("conversation_id") or "").strip() or None
+    # A conversation id belongs to one engine (agy or Claude Code); after a /model switch it
+    # cannot be resumed by the other CLI, so start fresh there (TG-027).
+    def _engine(m: Any) -> str:
+        return "claude" if str(m or "").strip().lower().startswith("claude:") else "agy"
+    if existing_cid and model_chain and _engine(model_chain[0]) != _engine(rec.get("model")):
+        existing_cid = None
     is_first = not bool(existing_cid)
     prompt = build_dev_prompt(
         user_message,
@@ -667,6 +673,18 @@ def run_dev_turn(
         cwd=workspace_root,
         allow_tools=True,
     )
+    if run_res.get("cancelled"):
+        # Stopped by the user: no fresh-conversation retry (TG-028).
+        update_session_state(state_dir, session_id, status="OPEN")
+        return {
+            "ok": False,
+            "cancelled": True,
+            "dev_session_id": session_id,
+            "conversation_id": existing_cid,
+            "model": str(run_res.get("model") or ""),
+            "text": f"⏹️ Geliştirme oturumu (`{session_id}`) işi durduruldu; yeniden başlatılmadı.",
+            "message": "Durduruldu.",
+        }
     if (not run_res.get("ok")) and existing_cid:
         # Fallback to fresh conversation if resume failed
         run_res = run_chain_fn(

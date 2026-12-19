@@ -463,7 +463,7 @@
       <button id="btn_run_organize" title="Yalnızca kökteki dağınık dosyaları ve medyaları ders klasörlerine taşır, kuyruğu yeniler (Organize)" onclick="runAction('run_organize', this)">🗂️ Sadece Düzenle (Organize)</button>
       <button id="btn_run_night_pipeline" title="Kuyruğu işler + Gece Denetimi + Günlük Özet PDF sürecini baştan sona çalıştırır (NightPipeline)" onclick="runAction('run_night_pipeline', this)">🌙 Gece Hattını Başlat</button>
       <button id="btn_run_audit" title="Yeni dosya işlemeden yalnızca mevcut dosyaların kalite/diyagram denetimini yapar ve Günlük Özet PDF üretir (DailyAudit)" onclick="runAction('run_audit', this)">📋 Sadece Denetim &amp; Özet (DailyAudit)</button>
-      <button id="btn_run_terminology" title="Teknik terim kısıtlarını 0-token tarama + Hydrogen Low mikro karar + Python cerrahi düzeltme ile denetler (TerminologyAudit)" onclick="runAction('run_terminology', this)">🔤 Terminoloji Denetimi</button>
+      <button id="btn_run_terminology" title="Teknik terim kısıtlarını 0-token tarama + Helium Low mikro karar + Python cerrahi düzeltme ile denetler (TerminologyAudit)" onclick="runAction('run_terminology', this)">🔤 Terminoloji Denetimi</button>
       <button id="topPauseBtn" class="warn" onclick="togglePauseLock()">⏸ Güvenli Duraklat</button>
       <button class="danger" onclick="clearStaleLock()">🔓 Bayat Kilidi Temizle</button>
       <button onclick="window.open('/harita', '_blank')">🗺️ Dosya Haritası</button>
@@ -613,7 +613,7 @@
       <div class="panel" style="margin-bottom: 14px;">
         <div class="panel-head">
           <div style="display:flex; align-items:center; gap:8px;">
-            <span>🔤 Terminoloji Denetimi (0-Token + Hydrogen Low) Durumu</span>
+            <span>🔤 Terminoloji Denetimi (0-Token + Helium Low) Durumu</span>
             <span id="termStatusBadge" class="badge badge-muted">Yükleniyor...</span>
           </div>
           <div style="display:flex; align-items:center; gap:6px;">
@@ -958,7 +958,7 @@
       <div class="modal-head">
         <div>
           <div style="font-size:16px; font-weight:600;">⚙️ Görev Model &amp; Effort Ayarları (config.yaml)</div>
-          <div id="modelSettingsMeta" style="font-size:12px; color:var(--muted); margin-top:3px;">Hydrogen, Neon veya Carbon ailesini ve Effort (Low / Medium / High) seviyesini her görev türü için doğrudan seçebilirsiniz.</div>
+          <div id="modelSettingsMeta" style="font-size:12px; color:var(--muted); margin-top:3px;">Helium, Neon, Carbon (agy) veya Claude Code (Opus / Sonnet / Haiku) ailesini ve Effort seviyesini her görev türü için doğrudan seçebilirsiniz.</div>
         </div>
         <button onclick="closeModelSettingsModal()">✕ Kapat</button>
       </div>
@@ -1379,7 +1379,7 @@
         if (low.includes('neon') || low.includes('carbon')) {
           return `<span class="badge badge-blue">🧠 ${esc(m)}</span>`;
         }
-        if (low.includes('hydrogen')) {
+        if (low.includes('helium') || low.includes('hydrogen')) {
           return `<span class="badge badge-green">⚡ ${esc(m)}</span>`;
         }
         return `<span class="badge badge-muted">${esc(m)}</span>`;
@@ -2620,15 +2620,26 @@
       }
     }
 
+    function modelFamilySpec(famId) {
+      return ((modelSettingsCache && modelSettingsCache.families) || []).find(f => f.id === famId) || null;
+    }
+
+    function buildModelId(famId, eff) {
+      const spec = modelFamilySpec(famId);
+      if (!spec) return '';
+      if (!(spec.efforts || []).length) return spec.id;
+      return `${spec.id}${spec.sep || '-'}${eff}`;
+    }
+
     function renderModelSettingsRows(data) {
       const box = document.getElementById('modelSettingsList');
       if (!box || !data) return;
       const families = data.families || [];
-      const efforts = data.efforts || [];
       const roles = data.roles || [];
       box.innerHTML = roles.map(r => {
-        const famOpts = families.map(f => `<option value="${esc(f.id)}" ${f.id === r.family ? 'selected' : ''}>${esc(f.label)}</option>`).join('');
-        const effOpts = efforts.map(e => `<option value="${esc(e.id)}" ${e.id === r.effort ? 'selected' : ''}>${esc(e.label)}</option>`).join('');
+        // A model id the panel does not know (r.isCustom) stays selectable and is saved unchanged.
+        const customOpt = r.isCustom ? `<option value="" selected>Özel: ${esc(r.model)}</option>` : '';
+        const famOpts = customOpt + families.map(f => `<option value="${esc(f.id)}" ${f.id === r.family ? 'selected' : ''}>${esc(f.label)}</option>`).join('');
         const fbStr = (r.fallbacks || []).join(', ');
         return `<div class="msg-card" style="margin-bottom:8px;">
           <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:10px;">
@@ -2640,62 +2651,81 @@
               </div>
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex:1 1 320px; justify-content:flex-end;">
-              <select id="mdl_fam_${esc(r.key)}" class="filter-input" style="flex:1 1 170px;" onchange="onModelRoleChange('${esc(r.key)}')">${famOpts}</select>
-              <select id="mdl_eff_${esc(r.key)}" class="filter-input" style="flex:0 1 130px;" onchange="onModelRoleChange('${esc(r.key)}')">${effOpts}</select>
+              <select id="mdl_fam_${esc(r.key)}" class="filter-input" style="flex:1 1 200px;" onchange="onModelRoleChange('${esc(r.key)}')">${famOpts}</select>
+              <select id="mdl_eff_${esc(r.key)}" class="filter-input" style="flex:0 1 130px;" onchange="onModelRoleChange('${esc(r.key)}')"></select>
             </div>
           </div>
           <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <label style="font-size:11px; color:var(--muted); white-space:nowrap;">Yedek (Fallback) Zinciri:</label>
-            <input type="text" id="mdl_fb_${esc(r.key)}" class="filter-input" style="flex:1 1 220px; font-family:Consolas, monospace; font-size:11.5px;" value="${esc(fbStr)}" placeholder="virgülle ayrılmış yedek modeller..." />
+            <input type="text" id="mdl_fb_${esc(r.key)}" class="filter-input" style="flex:1 1 220px; font-family:Consolas, monospace; font-size:11.5px;" value="${esc(fbStr)}" placeholder="virgülle ayrılmış yedek modeller (örn. gemini-helium-high, claude:sonnet:medium)..." />
           </div>
         </div>`;
       }).join('');
+      roles.forEach(r => fillEffortOptions(r.key, r.effort, r.model));
+    }
+
+    function fillEffortOptions(roleKey, wantedEff, customModel) {
+      const fam = document.getElementById('mdl_fam_' + roleKey)?.value || '';
+      const effEl = document.getElementById('mdl_eff_' + roleKey);
+      if (!effEl) return;
+      const spec = modelFamilySpec(fam);
+      const allowed = spec ? (spec.efforts || []) : [];
+      const labels = Object.fromEntries(((modelSettingsCache && modelSettingsCache.efforts) || []).map(e => [e.id, e.label]));
+      if (!allowed.length) {
+        effEl.innerHTML = `<option value="">${spec ? 'Effort yok' : '—'}</option>`;
+        effEl.disabled = true;
+      } else {
+        const pick = allowed.includes(wantedEff) ? wantedEff : (allowed.includes('medium') ? 'medium' : allowed[0]);
+        effEl.innerHTML = allowed.map(e => `<option value="${esc(e)}" ${e === pick ? 'selected' : ''}>${esc(labels[e] || e)}</option>`).join('');
+        effEl.disabled = false;
+      }
+      const prev = document.getElementById('mdl_prev_' + roleKey);
+      if (prev) prev.textContent = spec ? buildModelId(fam, effEl.value) : (customModel || prev.textContent);
     }
 
     function onModelRoleChange(roleKey) {
-      const fam = document.getElementById('mdl_fam_' + roleKey)?.value || '';
-      const eff = document.getElementById('mdl_eff_' + roleKey)?.value || '';
-      const prev = document.getElementById('mdl_prev_' + roleKey);
-      if (prev && fam && eff) {
-        prev.textContent = `${fam}-${eff}`;
-      }
+      const effEl = document.getElementById('mdl_eff_' + roleKey);
+      const role = ((modelSettingsCache && modelSettingsCache.roles) || []).find(r => r.key === roleKey);
+      fillEffortOptions(roleKey, effEl ? effEl.value : '', role ? role.model : '');
     }
 
     function applyModelPreset(presetName) {
       const presets = {
         eco: {
           homework_primary: ['gemini-4-neon', 'medium'],
-          project_primary: ['gemini-4-neon', 'high'],
-          audit_primary: ['gemini-4-hydrogen', 'high'],
+          project_primary: ['claude:sonnet', 'medium'],
+          audit_primary: ['gemini-helium', 'high'],
           report_audit_primary: ['gemini-4-neon', 'medium'],
-          standard_primary: ['gemini-4-hydrogen', 'medium'],
-          light_primary: ['gemini-4-hydrogen', 'low'],
+          standard_primary: ['gemini-helium', 'medium'],
+          light_primary: ['gemini-helium', 'low'],
+          terminology_primary: ['gemini-helium', 'low'],
         },
         balanced: {
-          homework_primary: ['gemini-4-neon', 'high'],
-          project_primary: ['gemini-4-carbon', 'medium'],
+          homework_primary: ['gemini-4-neon', 'medium'],
+          project_primary: ['claude:opus', 'medium'],
           audit_primary: ['gemini-4-neon', 'medium'],
-          report_audit_primary: ['gemini-4-neon', 'high'],
-          standard_primary: ['gemini-4-hydrogen', 'medium'],
-          light_primary: ['gemini-4-hydrogen', 'low'],
+          report_audit_primary: ['claude:opus', 'medium'],
+          standard_primary: ['gemini-helium', 'high'],
+          light_primary: ['gemini-helium', 'medium'],
+          terminology_primary: ['gemini-helium', 'low'],
         },
         max: {
           homework_primary: ['gemini-4-neon', 'high'],
-          project_primary: ['gemini-4-carbon', 'high'],
+          project_primary: ['claude:opus', 'high'],
           audit_primary: ['gemini-4-neon', 'high'],
-          report_audit_primary: ['gemini-4-carbon', 'high'],
-          standard_primary: ['gemini-4-hydrogen', 'high'],
-          light_primary: ['gemini-4-hydrogen', 'low'],
+          report_audit_primary: ['claude:opus', 'high'],
+          standard_primary: ['gemini-helium', 'xhigh'],
+          light_primary: ['gemini-helium', 'medium'],
+          terminology_primary: ['gemini-helium', 'medium'],
         },
       };
       const p = presets[presetName];
       if (!p) return;
       Object.entries(p).forEach(([k, [fam, eff]]) => {
         const fEl = document.getElementById('mdl_fam_' + k);
-        const eEl = document.getElementById('mdl_eff_' + k);
-        if (fEl) fEl.value = fam;
-        if (eEl) eEl.value = eff;
-        onModelRoleChange(k);
+        if (!fEl) return;
+        fEl.value = fam;
+        fillEffortOptions(k, eff, '');
       });
       showToast('Hazır profil uygulandı — kalıcı olması için "Ayarları Kaydet" butonuna basın.');
     }
@@ -2704,14 +2734,18 @@
       if (!modelSettingsCache || !modelSettingsCache.roles) return;
       const rolesPayload = {};
       modelSettingsCache.roles.forEach(r => {
-        const fam = document.getElementById('mdl_fam_' + r.key)?.value || r.family;
-        const eff = document.getElementById('mdl_eff_' + r.key)?.value || r.effort;
-        const fbStr = document.getElementById('mdl_fb_' + r.key)?.value || '';
-        rolesPayload[r.key] = {
-          family: fam,
-          effort: eff,
-          fallbacks: fbStr,
-        };
+        const famEl = document.getElementById('mdl_fam_' + r.key);
+        const fam = famEl ? famEl.value : r.family;
+        const eff = document.getElementById('mdl_eff_' + r.key)?.value || '';
+        const fbEl = document.getElementById('mdl_fb_' + r.key);
+        const entry = { fallbacks: fbEl ? fbEl.value : (r.fallbacks || []).join(', ') };
+        if (fam) {
+          entry.family = fam;
+          entry.effort = eff;
+        } else {
+          entry.model = r.model;  // custom id: keep as is
+        }
+        rolesPayload[r.key] = entry;
       });
       const res = await postJson('/api/models/config', { roles: rolesPayload }, btnEl, '⏳ Kaydediliyor...');
       if (res && res.ok) {

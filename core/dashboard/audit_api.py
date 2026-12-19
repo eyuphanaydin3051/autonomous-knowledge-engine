@@ -57,9 +57,11 @@ _AUDIT_SUBDIRS = (
     "01_Konu_Anlatimlari",
     "02_Odev_Cozumleri",
     "03_LaTeX_Kaynaklari",
+    "04_Proje",
     "04_Projeler",
     "Projeler",
 )
+_AUDIT_SKIP_DIR_NAMES = frozenset({"05_eski_versiyonlar", "03_resmi_dokumanlar_ve_kilavuzlar", "__pycache__"})
 _EXAM_PACK_RE = re.compile(r"(Sinav_Paketleri|_Sinav_Paketi|Sinav_Paketi_Plan)", re.IGNORECASE)
 _SAFE_COURSE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 
@@ -175,8 +177,8 @@ def _discover_auditable_files(root_dir: Path, courses: Sequence[str]) -> List[Tu
                 rel_str = _norm_rel_path(root_res, p)
                 if _EXAM_PACK_RE.search(rel_str):
                     continue
-                # Skip hidden / staging / cache directories
-                if any(part.startswith(".") or part == "__pycache__" for part in p.parts):
+                # Skip hidden / staging / cache / archive / official-guide directories
+                if any(part.startswith(".") or part.lower() in _AUDIT_SKIP_DIR_NAMES for part in p.parts):
                     continue
                 key = rel_str.lower() if os.name == "nt" else rel_str
                 if key in seen:
@@ -658,7 +660,7 @@ def run_selected_terminology(
         "percent": 5,
         "stageTitle": "Terminoloji Denetimi Başlatılıyor",
         "stageDetail": f"{scope_desc} için 0-token tarama hazırlanıyor...",
-        "activeModel": "gemini-4-hydrogen-low",
+        "activeModel": "gemini-helium-low",
         "activeTarget": scope_desc,
         "agyPid": 0,
         "agyElapsedSec": 0,
@@ -1430,7 +1432,7 @@ def _run_post_pdf_audit_stage(
     audit_fb_list = (
         [str(x).strip() for x in audit_fbs if str(x).strip()]
         if isinstance(audit_fbs, list) and audit_fbs
-        else ["gemini-4-hydrogen-high", "claude:sonnet:medium"]
+        else ["gemini-helium-high", "claude:sonnet:medium"]
     )
     audit_chain = [audit_primary] + [m for m in audit_fb_list if m != audit_primary]
 
@@ -1586,7 +1588,7 @@ def _run_post_pdf_audit_stage(
 DEFAULT_PROJECT_HARD_CAP_SEC = 10800      # absolute ceiling for a watched project job (3 h)
 DEFAULT_PROJECT_WATCH_FIRST_SEC = 900     # first progress check after 15 min
 DEFAULT_PROJECT_WATCH_INTERVAL_SEC = 600  # then every 10 min
-DEFAULT_WATCH_JUDGE_MODELS = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"]
+DEFAULT_WATCH_JUDGE_MODELS = ["gemini-helium-high", "gemini-helium-medium"]
 
 
 def _recover_claude_session_id(started_ts: float, task_prompt: str) -> Optional[str]:
@@ -1644,7 +1646,7 @@ class _ProjectJobWatchdog:
 
     Called by `_run_watched_process` at each check. 0-token signals first: live transcript growth,
     idle time, repeated identical tool calls, consecutive tool errors and the real `/usage` delta
-    against the phase budget. Only when those are inconclusive it asks a cheap agy model (Hydrogen)
+    against the phase budget. Only when those are inconclusive it asks a cheap agy model (Helium)
     to read the recent steps. Returns None (keep running) or a short stop reason.
     """
 
@@ -1784,12 +1786,12 @@ class _ProjectJobWatchdog:
         )
         ans = str(res.get("response") or "").strip()
         if not res.get("ok") or not ans:
-            self._log(elapsed, "Hydrogen yanit vermedi -> devam (ust sinir korur)")
+            self._log(elapsed, "Helium yanit vermedi -> devam (ust sinir korur)")
             return None
         first = ans.splitlines()[0].strip().strip("`")
-        self._log(elapsed, f"Hydrogen: {first[:160]}")
+        self._log(elapsed, f"Helium: {first[:160]}")
         if first.upper().startswith("DURDUR"):
-            return "Hydrogen degerlendirmesi: " + (first.split(":", 1)[1].strip() if ":" in first else "ilerleme yok")
+            return "Helium degerlendirmesi: " + (first.split(":", 1)[1].strip() if ":" in first else "ilerleme yok")
         return None
 
     def __call__(self, elapsed: float) -> Optional[str]:
@@ -1827,7 +1829,7 @@ class _ProjectJobWatchdog:
 
         doubtful = idle >= self.idle_doubt_sec or max_rep >= 3 or trailing_err >= 3 or new <= 2
         if doubtful:
-            self._log(elapsed, f"suphe -> Hydrogen'e soruluyor | {state}")
+            self._log(elapsed, f"suphe -> Helium'a soruluyor | {state}")
             return self._judge(recs, elapsed)
         self._log(elapsed, f"DEVAM (saglikli) | {state}")
         return None
@@ -2278,7 +2280,7 @@ def dispatch_agent_job(
     fb_list = (
         [str(x).strip() for x in fallbacks if str(x).strip()]
         if isinstance(fallbacks, list) and fallbacks
-        else ["gemini-4-hydrogen-high", "claude:sonnet:medium"]
+        else ["gemini-helium-high", "claude:sonnet:medium"]
     )
     primary = requested_model or default_primary
     resume_conv_id = str(body.get("conversationId") or body.get("resumeSessionId") or "").strip() or None

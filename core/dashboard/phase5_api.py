@@ -1133,16 +1133,28 @@ def handle_notify_post(
     }
 
 
-MODEL_FAMILIES: List[Dict[str, str]] = [
-    {"id": "gemini-4-hydrogen", "label": "Hydrogen (Hızlı & Ekonomik)"},
-    {"id": "gemini-4-neon", "label": "Neon (Dengeli & Güçlü)"},
-    {"id": "gemini-4-carbon", "label": "Carbon (Derin Analiz & Ağır)"},
+# Model id = family + sep + effort ("gemini-helium-high", "claude:opus:medium").
+# Families with no efforts are used as-is ("claude:haiku"). Efforts mirror `agy models`.
+MODEL_FAMILIES: List[Dict[str, Any]] = [
+    {"id": "gemini-helium", "label": "agy · Helium (Hızlı & Ekonomik)", "sep": "-",
+     "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-4-neon", "label": "agy · Neon (Dengeli & Güçlü)", "sep": "-",
+     "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-4-carbon", "label": "agy · Carbon (Derin Analiz & Ağır)", "sep": "-",
+     "efforts": ["low", "medium", "high"]},
+    {"id": "claude:opus", "label": "Claude Code · Opus (proje kotası)", "sep": ":",
+     "efforts": ["low", "medium", "high"]},
+    {"id": "claude:sonnet", "label": "Claude Code · Sonnet (proje kotası)", "sep": ":",
+     "efforts": ["low", "medium", "high"]},
+    {"id": "claude:haiku", "label": "Claude Code · Haiku (proje kotası)", "sep": ":",
+     "efforts": []},
 ]
 
 MODEL_EFFORTS: List[Dict[str, str]] = [
     {"id": "low", "label": "Low (Düşük)"},
     {"id": "medium", "label": "Medium (Orta)"},
     {"id": "high", "label": "High (Yüksek)"},
+    {"id": "xhigh", "label": "XHigh (Çok Yüksek)"},
 ]
 
 MODEL_ROLE_SPECS: List[Dict[str, str]] = [
@@ -1179,29 +1191,51 @@ MODEL_ROLE_SPECS: List[Dict[str, str]] = [
         "fallback_key": "standard_fallbacks",
         "label": "Konu Anlatımı & Günlük Özet PDF",
         "desc": "Standart ders notu, konu özeti ve günlük özet PDF derleme",
-        "default": "gemini-4-hydrogen-medium",
+        "default": "gemini-helium-medium",
     },
     {
         "key": "light_primary",
         "fallback_key": "light_fallbacks",
         "label": "Hafif İşler, Formül & Kota Testi",
         "desc": "Formül kağıtları, kısa özetler, triyaj ve kota probe testi",
-        "default": "gemini-4-hydrogen-low",
+        "default": "gemini-helium-low",
+    },
+    {
+        "key": "terminology_primary",
+        "fallback_key": "terminology_fallbacks",
+        "label": "Terminoloji Denetimi",
+        "desc": "TerminologyAudit mikro karar turu (0-token tarama sonrası paket kararları)",
+        "default": "gemini-helium-low",
     },
 ]
 
-_VALID_FAMILY_IDS = {f["id"] for f in MODEL_FAMILIES}
+_FAMILY_BY_ID = {f["id"]: f for f in MODEL_FAMILIES}
+_VALID_FAMILY_IDS = set(_FAMILY_BY_ID)
 _VALID_EFFORT_IDS = {e["id"] for e in MODEL_EFFORTS}
-_VALID_MODEL_TOKEN_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._\-]{1,63}$")
+# Allows agy ids (gemini-helium-high) and Claude Code ids (claude:sonnet:medium).
+_VALID_MODEL_TOKEN_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:\-]{1,63}$")
+
+
+def _build_model_id(fam: str, eff: str) -> str:
+    spec = _FAMILY_BY_ID.get(fam)
+    if not spec:
+        return ""
+    if not spec["efforts"]:
+        return fam
+    if eff not in spec["efforts"]:
+        return ""
+    return f"{fam}{spec['sep']}{eff}"
 
 
 def _split_model_id(model_id: str) -> Tuple[str, str]:
     raw = str(model_id or "").strip()
-    for eff in ("low", "medium", "high"):
-        suffix = "-" + eff
-        if raw.endswith(suffix):
-            fam = raw[: -len(suffix)]
-            if fam in _VALID_FAMILY_IDS:
+    for fam, spec in _FAMILY_BY_ID.items():
+        if not spec["efforts"]:
+            if raw == fam:
+                return fam, ""
+            continue
+        for eff in spec["efforts"]:
+            if raw == f"{fam}{spec['sep']}{eff}":
                 return fam, eff
     return "", ""
 
@@ -1231,9 +1265,10 @@ def get_model_settings(config_path: Path) -> Dict[str, Any]:
                 "label": spec["label"],
                 "desc": spec["desc"],
                 "model": val,
-                "family": fam or "gemini-4-neon",
-                "effort": eff or "medium",
-                "isCustom": not bool(fam and eff),
+                # Unknown ids stay as they are: the UI shows them as "custom" and saves them unchanged.
+                "family": fam,
+                "effort": eff,
+                "isCustom": not bool(fam),
                 "fallbacks": fallbacks,
             }
         )
@@ -1267,8 +1302,9 @@ def save_model_settings(config_path: Path, body: Dict[str, Any]) -> Tuple[int, D
             fam = str(role_val.get("family") or "").strip()
             eff = str(role_val.get("effort") or "").strip().lower()
             explicit = str(role_val.get("model") or "").strip()
-            if fam in _VALID_FAMILY_IDS and eff in _VALID_EFFORT_IDS:
-                model_id = f"{fam}-{eff}"
+            built = _build_model_id(fam, eff) if fam in _VALID_FAMILY_IDS else ""
+            if built:
+                model_id = built
             elif explicit and _VALID_MODEL_TOKEN_RE.match(explicit):
                 model_id = explicit
             else:

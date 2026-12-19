@@ -44,9 +44,9 @@ DEFAULT_STALE_MINUTES = 15
 DEFAULT_POLL_INTERVAL_SEC = 2
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
-DEFAULT_LIGHT_PRIMARY = "gemini-4-hydrogen-low"
+DEFAULT_LIGHT_PRIMARY = "gemini-helium-low"
 DEFAULT_LIGHT_FALLBACKS: Tuple[str, ...] = (
-    "gemini-4-hydrogen-medium",
+    "gemini-helium-medium",
     "claude:haiku",
 )
 
@@ -117,7 +117,7 @@ COMMAND_CATALOG_TEXT = (
     "• /oturumlar — Son 5 geliştirme ve son 10 ajan oturumunu listeler; kapalı olanları tek tıkla yeniden açıp devam edebilirsiniz\n"
     "• /bitir — Aktif geliştirme veya ajan oturumunu kapatıp normal ders asistanına döner\n\n"
     "🚀 Ajanlara Görev Devri & İptal:\n"
-    "• /ajan <görev> (veya /devret <görev>) — Görevi (ve az önce attığınız PDF'i) doğrudan ajana devreder, Hydrogen / Neon seçtirir\n"
+    "• /ajan <görev> (veya /devret <görev>) — Görevi (ve az önce attığınız PDF'i) doğrudan ajana devreder, Helium / Neon seçtirir\n"
     "• /iptal (veya /durdur) — Bekleyen dosya alımını iptal eder, kuyruktaki işleri tek tıkla çıkarır veya aktif süreci durdurur\n"
     "• /model — Sohbet ve soru çözümü için aktif yapay zeka modelini seçer\n\n"
     "⚡ 0-Token Hızlı Komutlar:\n"
@@ -319,8 +319,8 @@ _ACTION_SHORT = {
 }
 
 CHAT_MODEL_PRESETS = (
-    ("h_med", "gemini-4-hydrogen-medium", "⚡ Hydrogen Medium (Hızlı)"),
-    ("h_high", "gemini-4-hydrogen-high", "🧠 Hydrogen High (Dengeli)"),
+    ("h_med", "gemini-helium-medium", "⚡ Helium Medium (Hızlı)"),
+    ("h_high", "gemini-helium-high", "🧠 Helium High (Dengeli)"),
     ("n_med", "gemini-4-neon-medium", "🔬 Neon Medium (Derin Çözüm)"),
     # Claude models run only through Claude Code (claude.exe); they share the project quota.
     ("cc_s", "claude:sonnet:high", "🟣 Sonnet 5.5 High (Claude Code)"),
@@ -330,7 +330,7 @@ _CHAT_MODEL_BY_KEY = {k: (m, lbl) for k, m, lbl in CHAT_MODEL_PRESETS}
 _CHAT_MODEL_LABEL_BY_ID = {m: lbl for _, m, lbl in CHAT_MODEL_PRESETS}
 
 
-def _get_selected_chat_model(state_dir: Optional[Union[str, Path]], fallback_default: str = "gemini-4-hydrogen-medium") -> str:
+def _get_selected_chat_model(state_dir: Optional[Union[str, Path]], fallback_default: str = "gemini-helium-medium") -> str:
     if state_dir is not None:
         cfg_file = Path(str(state_dir)).resolve() / "telegram-chat-model.json"
         data = _read_json_safe(cfg_file, {})
@@ -370,9 +370,9 @@ def _match_model_preset_query(query: str) -> Optional[Tuple[str, str]]:
         return _CHAT_MODEL_BY_KEY["cc_o" if via_cc else "o_med"]
     if "sonnet" in q:
         return _CHAT_MODEL_BY_KEY["cc_s" if via_cc else "s_high"]
-    if "hydrogen" in q and ("high" in q or "yüksek" in q or "yuksek" in q):
+    if ("helium" in q or "hydrogen" in q) and ("high" in q or "yüksek" in q or "yuksek" in q):
         return _CHAT_MODEL_BY_KEY["h_high"]
-    if "hydrogen" in q or "hızlı" in q or "hizli" in q or "default" in q or "varsay" in q:
+    if "helium" in q or "hydrogen" in q or "hızlı" in q or "hizli" in q or "default" in q or "varsay" in q:
         return _CHAT_MODEL_BY_KEY["h_med"]
     return None
 
@@ -2052,14 +2052,44 @@ def _handle_usage_command(
 
 
 # agy models first; the trailing Claude Code model is a gated backup (_claude_backup_gate).
-_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "gemini-4-hydrogen-high", "claude:sonnet:high")
+_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "gemini-helium-high", "claude:sonnet:high")
 
 
 def _dev_model_chain(selected: str) -> List[str]:
     sel = str(selected or "").strip() or "gemini-4-neon-medium"
-    if "hydrogen" in sel.lower():
+    if any(k in sel.lower() for k in ("helium", "hydrogen")):
         sel = "gemini-4-neon-medium"
     return [sel] + [m for m in _DEV_FALLBACK_MODELS if m != sel]
+
+
+def _dev_turn_chain(state_p: Optional[Path], sess: Optional[Dict[str, Any]], fallback: str = "") -> List[str]:
+    """Model chain for a dev-session turn: the user's current /model choice wins over the
+    model stored on the session (TG-027); the stored model is used only when nothing is selected."""
+    selected = ""
+    if state_p is not None:
+        try:
+            selected = str(_get_selected_chat_model(state_p, fallback_default="") or "").strip()
+        except Exception:
+            selected = ""
+    stored = str((sess or {}).get("model") or "").strip()
+    return _dev_model_chain(selected or stored or fallback)
+
+
+# Plain (non-reply) messages go to the pinned dev session only while it is fresh (TG-027).
+_DEV_SESSION_IMPLICIT_MAX_IDLE_SEC = 6 * 3600
+
+
+def _dev_session_is_fresh(sess: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(sess, dict):
+        return False
+    raw = str(sess.get("updated_at") or sess.get("created_at") or "").strip()
+    try:
+        ts = datetime.fromisoformat(raw)
+    except Exception:
+        return False
+    if ts.tzinfo is None:
+        ts = ts.astimezone()
+    return (datetime.now().astimezone() - ts).total_seconds() <= _DEV_SESSION_IMPLICIT_MAX_IDLE_SEC
 
 
 def _start_dev_session(
@@ -3386,7 +3416,7 @@ def handle_callback(
             if not sess:
                 return {"ok": False, "kind": kind, "action": action, "text": f"⚠️ Oturum bulunamadı: {item_id}", "message": "Not found"}
             dev_sessions.set_active_session(state_p_cb, chat_id or user_id, item_id)
-            chain = _dev_model_chain(str(sess.get("model") or _get_selected_chat_model(state_p_cb)))
+            chain = _dev_turn_chain(state_p_cb, sess)
             return _with_model_fallback_note(dev_sessions.run_dev_turn(
                 state_dir=state_p_cb,
                 workspace_root=ws_p_cb,
@@ -3528,7 +3558,7 @@ def handle_callback(
             buttons = [
                 [
                     {"text": "🟣 Claude Opus (Proje)", "callback_data": f"dp:rm:co:{item_id}"},
-                    {"text": "⚡ Hydrogen (Hızlı)", "callback_data": f"dp:rm:h:{item_id}"},
+                    {"text": "⚡ Helium (Hızlı)", "callback_data": f"dp:rm:h:{item_id}"},
                 ],
                 [
                     {"text": "🧠 Neon (Derin)", "callback_data": f"dp:rm:n:{item_id}"},
@@ -3566,7 +3596,7 @@ def handle_callback(
             model_map = {
                 "co": "claude:opus:medium",
                 "cs": "claude:sonnet:medium",
-                "h": "gemini-4-hydrogen-high",
+                "h": "gemini-helium-high",
                 "n": "gemini-4-neon-medium",
                 "nh": "gemini-4-neon-high",
             }
@@ -3718,6 +3748,13 @@ def handle_callback(
         return {"ok": False, "kind": kind, "action": action, "text": f"⚠️ Desteklenmeyen kuyruk işlemi: {action}", "message": action}
 
     elif kind == "sys":
+        if action == "stop" and str(item_id or "").strip() == "bot":
+            killed = request_chain_cancel()
+            msg = (
+                f"Bot model işi durduruldu (PID: {', '.join(map(str, killed))}); yedek modelle yeniden başlatılmayacak."
+                if killed else "Durdurulacak bot model işi bulunamadı."
+            )
+            return {"ok": True, "kind": kind, "action": action, "text": f"⏹️ {msg}", "message": msg}
         if action == "stop":
             ok_s, code_s, data_s, err_s = _http_json(
                 "POST",
@@ -3742,6 +3779,7 @@ def handle_callback(
             state_dir=state_dir,
             dashboard_url=base_url,
             timeout=timeout,
+            chat_key=chat_id or user_id,
         )
 
     else:
@@ -4141,6 +4179,12 @@ def _build_cancel_menu(
         lines.append(f"\n⚙️ Aktif çalışan izleyici süreci mevcut (PID: {lock_pid or '?'}).")
         buttons.append([{"text": "⏹️ Aktif İşlemi Durdur", "callback_data": "sy:stp:active"}])
 
+    # 4) Model jobs run by the bot itself (chat, /gelistir, Telegram agent) — TG-028
+    bot_jobs = _bot_child_model_pids()
+    if bot_jobs:
+        lines.append(f"\n🤖 Botun çalıştırdığı model işi: {len(bot_jobs)} (PID: {', '.join(map(str, bot_jobs))}).")
+        buttons.append([{"text": "⏹️ Bot İşini Durdur", "callback_data": "sy:stp:bot"}])
+
     if not lines:
         lines.append("ℹ️ İptal edilecek bekleyen dosya, kuyruk öğesi veya aktif işlem bulunmuyor.")
 
@@ -4352,6 +4396,7 @@ def _handle_inbox_callback(
     state_dir: Optional[Union[str, Path]],
     dashboard_url: str,
     timeout: int = 15,
+    chat_key: Any = None,
 ) -> Dict[str, Any]:
     _ = state_dir
     inbox_path = _inbox_dir(workspace_root)
@@ -4438,8 +4483,9 @@ def _handle_inbox_callback(
             return {"ok": True, "kind": "inbox", "action": action, "text": msg, "message": msg}
         courses = _fetch_courses(dashboard_url, timeout=4) or _profile_courses()
         c_guess = claimed.get("selectedCourse") or _detect_course_in_text(claimed["fileName"], courses) or ""
+        # The user's own chat memory, so the next /ajan sees this file and course (TG-031).
         _update_chat_memory(
-            "default",
+            chat_key or "default",
             course=c_guess,
             files=[claimed["relPath"]],
             inbox_token="",
@@ -4472,6 +4518,9 @@ _PATH_B_PATTERNS = re.compile(
     r"ajanlara\s+devret|ajana\s+devret|ajan[ıi]\s+ba[sş]lat|bu\s+istemi\s+ajan|"
     r"kontrol\s+ettir|denetlet|incelet|kar[sş][ıi]la[sş]t[ıi]rt|d[uü]zelttir|d[uü]zelt|d[uü]zenle|"
     r"[oö]ne\s+al|kuyru[gğ]a\s+ekle|derle|sil\b|ta[sş][ıi]\b|rollback|geri\s+al|"
+    r"\bekle(?:y(?:ip|ince|erek|in)|nsin|\b)|\b[çc][ıi]kart(?:[ıi]p|[ıi]nca|[ıi]n|\b)|"
+    r"\bkald[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|\bde[gğ]i[sş]tir(?:ip|ince|in|\b)|"
+    r"\bs[ıi]k[ıi][sş]t[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|revize\s+et|"
     r"g[uü]ncelle|yeniden\s+yaz|haz[ıi]rla|olu[sş]tur|[uü]ret|latex\s+ile|latex'?te|latexde|[çc]evir|d[oö]n[uü][sş]t[uü]r|"
     r"(?:pdf|word|excel|pptx|sunum|rapor|tex|latex|dosya)\s+(?:olarak|yap|halinde|[sş]eklinde|[çc][ıi]kar)|"
     r"[çc][oö]z[uü]p\s+[^\n]{0,40}?(?:pdf|latex|tex|dosya|rapor|excel|word)"
@@ -4522,7 +4571,7 @@ def is_file_send_request(text: str) -> bool:
         return False
     # Exclude explicit write/mutation/creation verbs that must go to write-approval dispatch
     if re.search(
-        r"(?i)(derle|d[uü]zelt|d[uü]zenle|g[uü]ncelle|sil\b|olu[sş]tur|yaz\b|yaz[ıi]p|haz[ıi]rla|[çc]evir|d[oö]n[uü][sş]t[uü]r|[uü]ret|[çc][oö]z[uü]p|pdf\s+(?:olarak|yap|[çc][ıi]kar|halinde|[sş]eklinde)|latex\s+ile|latex'?te|latexde|bu\s+sohbet|[çc][oö]zd[uü][gğ][uü]n)",
+        r"(?i)(derle|d[uü]zelt|d[uü]zenle|g[uü]ncelle|sil\b|olu[sş]tur|yaz\b|yaz[ıi]p|haz[ıi]rla|[çc]evir|d[oö]n[uü][sş]t[uü]r|[uü]ret|[çc][oö]z[uü]p|\bekle(?:y(?:ip|ince|erek|in)|nsin|\b)|\b[çc][ıi]kart(?:[ıi]p|[ıi]nca|[ıi]n|\b)|\bkald[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|\bde[gğ]i[sş]tir(?:ip|ince|in|\b)|\bs[ıi]k[ıi][sş]t[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|revize\s+et|\bd[ae]\s+olsun\b|pdf\s+(?:olarak|yap|[çc][ıi]kar|halinde|[sş]eklinde)|latex\s+ile|latex'?te|latexde|bu\s+sohbet|[çc][oö]zd[uü][gğ][uü]n)",
         clean,
     ):
         return False
@@ -4584,6 +4633,9 @@ def find_workspace_files_for_send(
             if not p.is_file():
                 continue
             if any(part.startswith(".") or part in ("node_modules", "__pycache__", "eski dersler") for part in p.parts):
+                continue
+            # Old versions ("<ad> (<tarih> <sebep> oncesi).ext") are backups, never the file to send (TG-029).
+            if "_Eski_Versiyonlar" in p.parts or re.search(r"(?i)\boncesi\)\.\w+$", p.name):
                 continue
             ext = p.suffix.lower()
             if ext not in _SENDABLE_EXTS:
@@ -4792,6 +4844,12 @@ _SYSTEM_ACTION_RE = re.compile(
 )
 
 
+_TELEGRAM_DELIVERY_RE = re.compile(
+    r"(?i)\btelegram'?d[ae]n\s+(?:\S+\s+){0,3}(?:at|g[oö]nder|yolla|ilet|payla[sş]|ver)\w*|"
+    r"(?i)\btelegram'?[ae]\s+(?:\S+\s+){0,3}(?:at|g[oö]nder|yolla|ilet|payla[sş]|ver)\w*"
+)
+
+
 def is_system_scope_request(text: str) -> bool:
     """True when the user asks to fix/change/develop the automation system itself (bot, watcher,
     scheduler, panel, logs ...) rather than course content. Course numbers inside such a message
@@ -4799,7 +4857,10 @@ def is_system_scope_request(text: str) -> bool:
     clean = str(text or "").strip()
     if not clean:
         return False
-    return bool(_SYSTEM_NOUN_RE.search(clean) and _SYSTEM_ACTION_RE.search(clean))
+    # Delivery phrases like "telegramdan at pdfi" / "telegrama gönder" specify the delivery channel,
+    # not a request to modify the Telegram bot itself.
+    cleaned_for_scope = _TELEGRAM_DELIVERY_RE.sub(" ", clean)
+    return bool(_SYSTEM_NOUN_RE.search(cleaned_for_scope) and _SYSTEM_ACTION_RE.search(cleaned_for_scope))
 
 
 def _dev_session_kind(text: str) -> str:
@@ -4984,6 +5045,17 @@ def _build_agent_dispatch_card(
         claimed_inbox = claim_inbox_file_for_agent(workspace_root, pending_inbox_tok)
         if claimed_inbox:
             _update_chat_memory(chat_key, inbox_token="", inbox_file_name="")
+    if claimed_inbox is None:
+        # File set aside earlier with "🤖 Ajan" (ib:ag): it sits in telegram_agent_files (TG-031).
+        for lf in mem.get("last_files") or []:
+            lf_s = str(lf or "").strip()
+            if "telegram_agent_files" in lf_s.replace("\\", "/"):
+                claimed_inbox = {
+                    "relPath": lf_s,
+                    "fileName": Path(lf_s).name,
+                    "selectedCourse": str(mem.get("last_course") or "").strip(),
+                }
+                break
 
     explicit_course = _detect_course_in_text(user_text, courses)
     if not explicit_course and claimed_inbox:
@@ -5205,12 +5277,12 @@ def _build_agent_dispatch_card(
         f"• Beceri: {skill}\n"
         f"• Görev: {user_text.strip()[:280]}"
         f"{inbox_note}\n\n"
-        "Hangi modelle başlatılsın? (Claude Opus: projeler / Hydrogen: hızlı / Neon: derin analiz)"
+        "Hangi modelle başlatılsın? (Claude Opus: projeler / Helium: hızlı / Neon: derin analiz)"
     )
     buttons = [
         [
             {"text": "🟣 Claude Opus (Proje)", "callback_data": f"dp:rm:co:{token}"},
-            {"text": "⚡ Hydrogen (Hızlı)", "callback_data": f"dp:rm:h:{token}"},
+            {"text": "⚡ Helium (Hızlı)", "callback_data": f"dp:rm:h:{token}"},
         ],
         [
             {"text": "🧠 Neon (Derin)", "callback_data": f"dp:rm:n:{token}"},
@@ -5491,6 +5563,48 @@ def _kill_process_tree(pid: int) -> None:
         logger.warning("kill_process_tree(%s) failed: %s", pid, exc)
 
 
+# --- User stop of a running model job (TG-028) ---
+# A stopped job must not be retried with the next model in the chain or as a fresh conversation.
+_CHAIN_CANCEL_AT: float = 0.0
+# Exit codes of a hard kill on Windows: Stop-Process / TerminateProcess(-1), Ctrl+C / console close.
+_KILL_EXIT_CODES = {-1, 4294967295, 3221225786, -9, 137}
+
+
+def _bot_child_model_pids() -> List[int]:
+    """agy.exe / claude.exe processes started by this bot process (its model jobs)."""
+    if os.name != "nt":
+        return []
+    ps = (
+        f"@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={os.getpid()}\" | "
+        "Where-Object { $_.Name -match '^(agy|claude)\\.exe$' } | ForEach-Object { $_.ProcessId }) -join ','"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", ps],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except Exception:
+        return []
+    return [int(x) for x in re.findall(r"\d+", out or "")]
+
+
+def request_chain_cancel() -> List[int]:
+    """Mark running chains as cancelled and kill this bot's model processes. Returns killed PIDs."""
+    global _CHAIN_CANCEL_AT
+    _CHAIN_CANCEL_AT = time.time()
+    pids = _bot_child_model_pids()
+    for pid in pids:
+        _kill_process_tree(pid)
+    return pids
+
+
+def _attempt_was_cancelled(attempt_started: float, rc: int, stdout: str, stderr: str) -> bool:
+    if _CHAIN_CANCEL_AT >= attempt_started:
+        return True
+    return rc in _KILL_EXIT_CODES and not (stdout or "").strip() and not (stderr or "").strip()
+
+
 def _run_watched_process(
     args: List[str],
     run_kwargs: Dict[str, Any],
@@ -5712,6 +5826,22 @@ def _run_light_model_chain(
                 "skipped_models": skipped,
             }
 
+        if runner is None and _attempt_was_cancelled(attempt_started, rc, stdout, stderr):
+            logger.info("Model job %s stopped by user (rc=%s); chain not continued.", model_name, rc)
+            return {
+                "ok": False,
+                "executed": True,
+                "timed_out": False,
+                "cancelled": True,
+                "is_rate_limit": False,
+                "reason": "cancelled",
+                "model": model_name,
+                "response": None,
+                "conversation_id": parsed_cid or conversation_id,
+                "stderr": "",
+                "skipped_models": skipped,
+            }
+
         attempt_elapsed = time.time() - attempt_started
         combined_err = f"{stderr}\n{stdout}"
         if parsed_cid:
@@ -5820,8 +5950,8 @@ def _short_model_badge(model_name: str) -> str:
         return "—"
     if "neon" in low:
         return "Neon"
-    if "hydrogen" in low:
-        return "Hydrogen"
+    if "helium" in low or "hydrogen" in low:
+        return "Helium"
     if "opus" in low:
         return "Opus"
     if "sonnet" in low:
@@ -6337,9 +6467,13 @@ def handle_health_chat(
         target_dev_sess = reply_dev_sess
         if target_dev_sess is None and intent != "cancel_action" and not is_file_send_request(str(text or "")):
             target_dev_sess = dev_sessions.get_active_session(eff_state_dir, chat_id or user_id)
+            if target_dev_sess is not None and not _dev_session_is_fresh(target_dev_sess):
+                # A days-old pinned session must not swallow unrelated questions; Reply still resumes it.
+                dev_sessions.close_session(eff_state_dir, chat_id or user_id, target_dev_sess["session_id"])
+                target_dev_sess = None
         if target_dev_sess is not None:
             dev_sessions.set_active_session(eff_state_dir, chat_id or user_id, target_dev_sess["session_id"])
-            dev_chain = _dev_model_chain(str(target_dev_sess.get("model") or light_primary))
+            dev_chain = _dev_turn_chain(eff_state_dir, target_dev_sess, light_primary)
             res_dev = dev_sessions.run_dev_turn(
                 state_dir=eff_state_dir,
                 workspace_root=eff_ws_root or CORE_ROOT,

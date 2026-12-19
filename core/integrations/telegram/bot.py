@@ -789,7 +789,7 @@ def build_application(runtime_cfg: Dict[str, Any]) -> Any:
                     BotCommand("bakim", "İki yönlü agy bakım/teşhis oturumu aç"),
                     BotCommand("oturumlar", "Son 5 geliştirme ve 10 ajan oturumunu listele / devam et"),
                     BotCommand("bitir", "Aktif geliştirme veya ajan oturumunu kapat"),
-                    BotCommand("ajan", "Görevi ajana devret (Hydrogen / Neon seçimi)"),
+                    BotCommand("ajan", "Görevi ajana devret (Helium / Neon seçimi)"),
                     BotCommand("model", "Sohbet ve soru çözümü modelini seç"),
                     BotCommand("iptal", "Bekleyen dosyayı iptal et / kuyruktan çıkar / durdur"),
                     BotCommand("ara", "FTS5 ile tüm ders notlarında ara"),

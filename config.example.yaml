@@ -45,10 +45,10 @@ models:
   report_audit_fallbacks:
     - "claude-opus-5-5-high"
     - "claude-sonnet-5-5-high"
-  standard_primary: "gemini-4-hydrogen-medium"
+  standard_primary: "gemini-helium-medium"
   standard_fallbacks:
     - "claude-sonnet-5-5-medium"
-  light_primary: "gemini-4-hydrogen-low"
+  light_primary: "gemini-helium-low"
   light_fallbacks:
     - "claude-sonnet-5-5-low"
     - "claude-sonnet-5-5-medium"

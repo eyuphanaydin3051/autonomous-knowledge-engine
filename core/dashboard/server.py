@@ -793,8 +793,8 @@ def _infer_task_kind_and_model(
     mcfg = models_cfg if isinstance(models_cfg, dict) else {}
     proj_m = str(mcfg.get("project_primary") or "claude:opus:medium").strip()
     hw_m = str(mcfg.get("homework_primary") or "gemini-4-neon-medium").strip()
-    std_m = str(mcfg.get("standard_primary") or "gemini-4-hydrogen-high").strip()
-    light_m = str(mcfg.get("light_primary") or "gemini-4-hydrogen-medium").strip()
+    std_m = str(mcfg.get("standard_primary") or "gemini-helium-high").strip()
+    light_m = str(mcfg.get("light_primary") or "gemini-helium-medium").strip()
     audit_m = str(mcfg.get("audit_primary") or "gemini-4-neon-medium").strip()
 
     blob = " ".join([file_name, allowed_target, category, tier, skill, prompt_context[:300]]).lower()
@@ -961,18 +961,20 @@ def build_projects_payload() -> Dict[str, Any]:
             }
             if running:
                 blockers.append(f"Bu ders için çalışan bir iş var{(' (' + running_job_id + ')') if running_job_id else ' (kuyrukta)'}.")
-            if used_pct >= cap_pct:
-                blockers.append(f"Ders haftalık payı dolu (%{used_pct} / %{cap_pct}).")
-            sr = claude.get("session_remaining_pct")
-            wr = claude.get("weekly_remaining_pct")
-            if sr is not None and int(sr) < _ps.MIN_SESSION_REMAINING_PCT:
-                blockers.append(f"Claude Code 5 saatlik kalan %{sr} < %{_ps.MIN_SESSION_REMAINING_PCT}.")
-            if wr is not None and int(wr) < _ps.MIN_WEEKLY_REMAINING_PCT:
-                blockers.append(f"Claude Code haftalık kalan %{wr} < %{_ps.MIN_WEEKLY_REMAINING_PCT}.")
-            if model:
+            is_agy_model = bool(model) and model.lower().startswith(("agy:", "gemini-"))
+            if is_agy_model:
                 ab = _ps._agy_quota_block(model, agy)
                 if ab:
                     blockers.append("agy Gemini kotası dolu: " + ab)
+            elif model:
+                if used_pct >= cap_pct:
+                    blockers.append(f"Ders haftalık payı dolu (%{used_pct} / %{cap_pct}).")
+                sr = claude.get("session_remaining_pct")
+                wr = claude.get("weekly_remaining_pct")
+                if sr is not None and int(sr) < _ps.MIN_SESSION_REMAINING_PCT:
+                    blockers.append(f"Claude Code 5 saatlik kalan %{sr} < %{_ps.MIN_SESSION_REMAINING_PCT}.")
+                if wr is not None and int(wr) < _ps.MIN_WEEKLY_REMAINING_PCT:
+                    blockers.append(f"Claude Code haftalık kalan %{wr} < %{_ps.MIN_WEEKLY_REMAINING_PCT}.")
         projects.append({
             "course": course,
             "autoEnabled": bool(kisitlar.get("otomatik_tetikleme_uygun", False)),

@@ -15,7 +15,7 @@ Bu beceri, derlenmiş PDF çıktılarındaki görsel mizanpaj sorunlarını ve `
 ## 2. 4 Kademeli Hedefli TikZ / Görsel Onarım Akışı (`figure_locator.py`)
 1. **Kademe 1 (0-Token `.tex` Eşleme):** `figure_locator.py locate --tex <dosya.tex> [--query "<etiket>"]` ile `% [FIG-ID: ...]`, `\caption`, `\section` ve `\node` satır aralıklarını bul.
 2. **Kademe 2 (0-Token PyMuPDF Çakışma & Taşma Taraması):** `--pdf <derlenmis.pdf>` verildiğinde `fitz` metin/çizim kutularındaki (`bbox`) kesişimleri (üst üste binen düğüm etiketleri) ve sayfa kenar taşmalarını otomatik tespit et.
-3. **Kademe 3 (Numaralı Kırpılmış Kolaj + Hafif Model Ön Seçimi):** `--collage-out <kolaj.png>` ile aday bölgeleri `#1`, `#2`, ... olarak kırpılmış PNG kolajda birleştir; gerekirse hafif modelle (`hydrogen-medium`) aday seçimi yap.
+3. **Kademe 3 (Numaralı Kırpılmış Kolaj + Hafif Model Ön Seçimi):** `--collage-out <kolaj.png>` ile aday bölgeleri `#1`, `#2`, ... olarak kırpılmış PNG kolajda birleştir; gerekirse hafif modelle (`helium-medium`) aday seçimi yap.
 4. **Kademe 4 (Belirsizlikte Onay & Önce/Sonra Kanıtı):** Birden fazla belirsiz aday varsa Telegram/Panel butonlarıyla seçim veya ekran görüntüsündeki `\node` metniyle eşleme yap.
 
 ## 3. Düzeltme ve Kanıt Kuralları

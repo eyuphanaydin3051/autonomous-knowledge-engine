@@ -8,7 +8,7 @@ Implements the 3-step TerminologyAudit pipeline:
    Outputs:
    - Internal queue JSON with exact file/line/span coordinates (never sent to LLM)
    - Compact prompt items JSON (`id`, `course`, `section`, `issue_type`,
-     `matched_phrase`, `suggested_en`, `sentence`) for `gemini-4-hydrogen-low`
+     `matched_phrase`, `suggested_en`, `sentence`) for `gemini-helium-low`
 2. `apply`: Consumes the LLM's compact JSON decisions:
    - Updates `terminology-rules.json` (`course_rules` and `ignore_phrases`)
    - Applies surgical line-level replacements in `.md`/`.tex` files without touching
@@ -1044,7 +1044,7 @@ def apply_decisions(
     queue_path: Path,
     decisions_path: Path,
     report_path: Optional[Path] = None,
-    model_name: str = "gemini-4-hydrogen-low",
+    model_name: str = "gemini-helium-low",
 ) -> Dict[str, Any]:
     queue_data = _read_json(queue_path, {})
     items_by_id = {str(it["id"]): it for it in (queue_data.get("items") or [])}
@@ -1500,7 +1500,7 @@ def build_mechanical_verify_plan(
         mech_data["updated_at"] = _now_iso()
         _write_json_atomic(mech_log_path, mech_data)
 
-    # Compact payload for Hydrogen Low (no full file paths)
+    # Compact payload for Helium Low (no full file paths)
     prompt_payload = [
         {
             "vid": v["vid"],
@@ -1529,7 +1529,7 @@ def apply_mechanical_verification(
     plan_path: Path,
     decisions_path: Path,
 ) -> Dict[str, Any]:
-    """Apply single-batch Hydrogen Low verification decisions: approve (mark trusted), fix_row, or revert_rule."""
+    """Apply single-batch Helium Low verification decisions: approve (mark trusted), fix_row, or revert_rule."""
     plan_data = _read_json(plan_path, {})
     plan_by_vid = {str(x["vid"]): x for x in (plan_data.get("items") or [])}
     decisions = _parse_decisions_json(decisions_path) if decisions_path.is_file() else []
@@ -1654,13 +1654,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_scan.add_argument("--max-files", type=int, default=0)
     p_scan.add_argument("--mark-clean", action="store_true")
 
-    p_apply = sub.add_parser("apply", help="Apply Hydrogen Low JSON decisions")
+    p_apply = sub.add_parser("apply", help="Apply Helium Low JSON decisions")
     p_apply.add_argument("--rules", required=True)
     p_apply.add_argument("--state", required=True)
     p_apply.add_argument("--queue", required=True)
     p_apply.add_argument("--decisions", required=True)
     p_apply.add_argument("--report", default="")
-    p_apply.add_argument("--model", default="gemini-4-hydrogen-low")
+    p_apply.add_argument("--model", default="gemini-helium-low")
 
     p_stat = sub.add_parser("status", help="Show terminology audit registry & rule summary")
     p_stat.add_argument("--workspace", required=True)
