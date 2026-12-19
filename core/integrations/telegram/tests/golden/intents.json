@@ -1,0 +1,303 @@
+[
+ {
+  "text": "bana XE 202 hw5 çözüm pdfini gönder",
+  "intent": "content_query",
+  "file_send": true,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "p3.1 yüklenmeye hazır mı",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "bu soruyu çöz veya bana anlat",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "çözümü latex ile düzenleyip pdf olarak at",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "bu soruyu çözüp pdf olarak bana gönder",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "bu soruyu çöz ve pdf olarak gönder",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "XE 303 MT2 paket kısmına baktım ödev sorusu başlıklı kısımlarda sadece çözüm var kitap soruları gibi orijinal halleri de olsun bunu ekleyince telegramdan at pdfi",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "paket ve soru+çözüm pdflerini gönder",
+  "intent": "content_query",
+  "file_send": true,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "414raporunun pdfi varsa bana gönder",
+  "intent": "system_status_help",
+  "file_send": true,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "Projeler ne aşamada",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "Şarja taktım",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "310 projesini bitirip 414'e geçecek şekilde çalışıyor, bunu değiştir otomasyon sistemini düzeltmene izin veriyorum",
+  "intent": "system_task",
+  "file_send": false,
+  "system": true,
+  "usage": false
+ },
+ {
+  "text": "son 2 görev başarısız kök nedeni çöz, sistem yönetimine izin veriyorum",
+  "intent": "system_task",
+  "file_send": false,
+  "system": true,
+  "usage": false
+ },
+ {
+  "text": "XE 202 sistem dinamiği sorusunu çöz",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "202 projesinde sistem modelini düzelt ve raporu güncelle",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "303 sınavındaki formula sheeti kontrol et",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "bu belgedeki diagram çakışmalarını düzelt",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "kota ne kadar kaldı",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": true
+ },
+ {
+  "text": "limit nedir matematikte x sıfıra giderken",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": true
+ },
+ {
+  "text": "iptal",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "vazgeç",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "durdur şu işi",
+  "intent": "cancel_action",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "telegram botu cevap vermiyor düzelt",
+  "intent": "system_task",
+  "file_send": false,
+  "system": true,
+  "usage": false
+ },
+ {
+  "text": "izleyici görevini yeniden başlat",
+  "intent": "system_task",
+  "file_send": false,
+  "system": true,
+  "usage": false
+ },
+ {
+  "text": "panelde projeler sekmesi yanlış gösteriyor düzelt",
+  "intent": "system_task",
+  "file_send": false,
+  "system": true,
+  "usage": false
+ },
+ {
+  "text": "telegrama gönder çözümü",
+  "intent": "content_query",
+  "file_send": true,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "XE 101 dersinin syllabusunu özetle",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "fourier serisi nedir?",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "neden bu integral böyle çıkıyor anlamadım bunu açıklar mısın?",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "tamam",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "teşekkürler",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "XE 101 hw3 excel dosyasını at",
+  "intent": "content_query",
+  "file_send": true,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "son derlenen pdfi yolla",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "raporu derle ve gönder",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "grafikleri yeniden üret",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "bu dosyayı XE 202 klasörüne kaydet",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "sunum dosyasını sıkıştırıp gönder",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "eski sürümü kaldırıp yenisini gönder",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "formül kağıdını revize et",
+  "intent": "agent_dispatch",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "XE 303 final paketinde chapter 5 de olsun",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "durum nedir",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "hangi modeller açık",
+  "intent": "system_status_help",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ },
+ {
+  "text": "ödev teslim tarihleri ne zaman",
+  "intent": "content_query",
+  "file_send": false,
+  "system": false,
+  "usage": false
+ }
+]
