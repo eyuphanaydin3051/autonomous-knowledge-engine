@@ -236,3 +236,83 @@ def run_all() -> Dict[str, Any]:
 
     out["stale/gece_baslat"] = _with_sandbox(_stale, "down")
     return out
+
+
+# --------------------------------------------------------------------------- extra paths
+# Recorded later (golden/scenarios_extra.json) from the pre-refactor commit b146222:
+# reply continuation, dev sessions, photo questions and /gelistir with a task.
+CONV = "11111111-2222-3333-4444-555555555555"
+
+
+def _extra_cases() -> List[Tuple[str, Dict[str, Any]]]:
+    return [
+        ("reply_agy", {"text": "devam et ve kısaca özetle", "reply_to_text": f"Çözüm hazır.\nDevam: agy --conversation {CONV}", "responses": ["Özet: tamam."]}),
+        ("reply_claude", {"text": "bir de grafiği ekle", "reply_to_text": f"Bitti.\nDevam: claude --resume {CONV}", "responses": ["Grafik eklendi."]}),
+        ("reply_plain", {"text": "bu ne demek", "reply_to_text": "Fourier serisi periyodik fonksiyonları...", "responses": ["Açıklama."]}),
+        ("dev_active", {"text": "logu da kontrol et", "setup": "dev", "responses": ["Kontrol edildi."]}),
+        ("dev_reply_msg", {"text": "tamam devam", "setup": "dev_msg", "reply_to_message_id": 777, "responses": ["Devam ediyorum."]}),
+        ("photo_q", {"text": "bu soruyu çöz", "attach": True, "responses": ["XE 202: çözüm adımları..."]}),
+        ("photo_pdf", {"text": "bu soruyu çözüp pdf olarak bana gönder", "attach": True, "responses": ["XE 202 çözümü; PDF için aşağıdaki onay butonunu kullanın."]}),
+        ("selected_claude_quota", {"text": "laplace nedir", "setup": "model_cc", "responses": [(1, "", "rate limit reached 429"), "Helium yedek yanıtı"]}),
+    ]
+
+
+def run_extra() -> Dict[str, Any]:
+    import action_router as ar
+    import dev_sessions as ds
+
+    out: Dict[str, Any] = {}
+    now = datetime.now(timezone.utc)
+    for cid, spec in _extra_cases():
+
+        def _h(sb: H.Sandbox, url: str, spec: Dict[str, Any] = spec) -> Any:
+            calls: List[List[str]] = []
+            setup = spec.get("setup")
+            if setup in ("dev", "dev_msg"):
+                rec = ds.create_session(sb.state, chat_id=H.USER_ID, title="bot bakımı", model="gemini-4-neon-medium", kind="bakim")
+                if setup == "dev_msg":
+                    ds.register_bot_message_id(sb.state, rec["session_id"], 777)
+                    ds.set_active_session(sb.state, H.USER_ID, None)
+            if setup == "model_cc":
+                (sb.state / "telegram-chat-model.json").write_text('{"model": "claude:opus:medium"}', encoding="utf-8")
+            attached = None
+            if spec.get("attach"):
+                img = sb.state / "telegram_chat_media" / "soru.jpg"
+                img.parent.mkdir(parents=True, exist_ok=True)
+                img.write_bytes(b"\xff\xd8fakejpg")
+                attached = [str(img)]
+            res = ar.handle_health_chat(
+                spec["text"],
+                user_id=H.USER_ID,
+                allowed_user_id_raw=H.ALLOWED,
+                reply_to_text=spec.get("reply_to_text"),
+                reply_to_message_id=spec.get("reply_to_message_id"),
+                dashboard_url=url,
+                state_dir=sb.state,
+                workspace_root=sb.ws,
+                chat_id=H.USER_ID,
+                msg_dt=now,
+                now_dt=now,
+                runner=H.make_runner(list(spec.get("responses") or []), calls),
+                timeout=5,
+                attached_files=attached,
+            )
+            summ = H.summarize(res)
+            if isinstance(summ, dict):
+                summ["model_calls"] = len(calls)
+                summ["engines"] = [c[0] for c in calls]
+                summ["resumed"] = [any(CONV in a for a in c) for c in calls]
+            return summ
+
+        out[f"chat/{cid}"] = _with_sandbox(_h, "up")
+
+    def _gelistir(sb: H.Sandbox, url: str) -> Any:
+        return H.summarize(
+            ar.handle_command(
+                "gelistir", user_id=H.USER_ID, allowed_user_id_raw=H.ALLOWED, args=["botu", "kontrol", "et"],
+                dashboard_url=url, state_dir=sb.state, workspace_root=sb.ws, chat_id=H.USER_ID, msg_dt=now, now_dt=now,
+            )
+        )
+
+    out["cmd/gelistir_task"] = _with_sandbox(_gelistir, "up")
+    return out

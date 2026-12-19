@@ -32,6 +32,8 @@ class CharacterizationTest(unittest.TestCase):
         logging.disable(logging.CRITICAL)
         cls.golden = json.loads((HERE / "golden" / "scenarios.json").read_text(encoding="utf-8"))
         cls.current = json.loads(json.dumps(scenarios.run_all(), ensure_ascii=False))
+        cls.golden_extra = json.loads((HERE / "golden" / "scenarios_extra.json").read_text(encoding="utf-8"))
+        cls.current_extra = json.loads(json.dumps(scenarios.run_extra(), ensure_ascii=False))
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -43,6 +45,13 @@ class CharacterizationTest(unittest.TestCase):
                 continue
             with self.subTest(sid=sid):
                 self.assertEqual(self.current.get(sid), expected)
+
+    def test_extra_paths_match_golden(self) -> None:
+        for sid, expected in self.golden_extra.items():
+            if sid in EXPECTED_CHANGES:
+                continue
+            with self.subTest(sid=sid):
+                self.assertEqual(self.current_extra.get(sid), expected)
 
     def test_no_scenario_crashes(self) -> None:
         for sid, got in self.current.items():

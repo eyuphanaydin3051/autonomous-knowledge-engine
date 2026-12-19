@@ -273,6 +273,7 @@ def norm_text(s: Any) -> Any:
     s = _TIME_RE.sub("<HM>", s)
     s = _PORT_RE.sub("127.0.0.1:<PORT>", s)
     s = _HEX_RE.sub("<HEX>", s)
+    s = re.sub(r"\bdev_[0-9a-f]{6}\b", "dev_<ID>", s)
     s = _DUR_RE.sub("<DUR>", s)
     return s
 
