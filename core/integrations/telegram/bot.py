@@ -171,6 +171,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     from tgbot.runtime.concurrency import ChatGate
+    from tgbot.state import store
+
+    restored = store.configure(state_dir)
+    logger.info("State restored: %s", ", ".join(f"{name}={n}" for name, n in restored))
 
     gate = ChatGate()
     heartbeat = logging_setup.Heartbeat(lambda: f"busy={gate.any_busy()}")

@@ -33,24 +33,180 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 logger = logging.getLogger("ake.telegram.router")
 
-CORE_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _TG_DIR = str(Path(__file__).resolve().parent)
 if _TG_DIR not in sys.path:
     sys.path.insert(0, _TG_DIR)
 import dev_sessions  # type: ignore
 
-MAX_TELEGRAM_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
-DEFAULT_STALE_MINUTES = 15
-DEFAULT_POLL_INTERVAL_SEC = 2
-DEFAULT_DASHBOARD_HOST = "127.0.0.1"
-DEFAULT_DASHBOARD_PORT = 8765
-DEFAULT_LIGHT_PRIMARY = "gemini-helium-low"
-DEFAULT_LIGHT_FALLBACKS: Tuple[str, ...] = (
-    "gemini-helium-medium",
-    "claude:haiku",
+# --- moved to tgbot modules (re-exported: panel and older callers import them from here) ---
+from tgbot.domain.models import (  # noqa: E402,F401
+    DEFAULT_LIGHT_PRIMARY,
+    DEFAULT_LIGHT_FALLBACKS,
+    CHAT_MODEL_PRESETS,
+    _CHAT_MODEL_BY_KEY,
+    _CHAT_MODEL_LABEL_BY_ID,
+    _match_model_preset_query,
+    _parse_model_spec,
+    _DEV_FALLBACK_MODELS,
+    _dev_model_chain,
+    _model_label,
+    _short_model_badge,
+    _session_provider,
+    _resume_hint,
+    _engine_icon,
+)
+from tgbot.services.config import (  # noqa: E402,F401
+    CORE_ROOT,
+    MAX_TELEGRAM_FILE_BYTES,
+    DEFAULT_STALE_MINUTES,
+    DEFAULT_POLL_INTERVAL_SEC,
+    DEFAULT_DASHBOARD_HOST,
+    DEFAULT_DASHBOARD_PORT,
+    EXEMPT_STALE_KINDS,
+    _PLACEHOLDER_EXACT,
+    _strip_quotes,
+    _strip_inline_yaml_comment,
+    _parse_simple_yaml,
+    load_yaml_file,
+    _read_text_safe,
+    _read_json_safe,
+    _write_json_atomic,
+    _is_inside,
+    is_missing_or_placeholder,
+    resolve_config_path,
+    _parse_dotenv_file,
+    load_env_map,
+    _coerce_bool,
+    _coerce_positive_number,
+    load_telegram_runtime_config,
+    _parse_strict_int,
+    is_authorized_user,
+    _log_unauthorized,
+    _normalize_dt_pair,
+    is_stale_command,
+    _PROFILE_CACHE,
+    _workspace_profile,
+    _profile_courses,
+    _profile_course_skill,
+)
+from tgbot.domain.callbacks import (  # noqa: E402,F401
+    _KIND_ALIASES,
+    _KIND_SHORT,
+    _ACTION_SHORT,
+    _ACTION_LONG,
+    _CALLBACK_REF_LOCK,
+    _CALLBACK_REF_MAP,
+    _CALLBACK_REF_MAX,
+    _encode_callback_data,
+    _decode_callback_data,
+)
+from tgbot.domain.courses import (  # noqa: E402,F401
+    _SAFE_COURSE_RE,
+    _detect_course_in_text,
+)
+from tgbot.domain.intents import (  # noqa: E402,F401
+    _PATH_C_PATTERNS,
+    _PATH_B_PATTERNS,
+    _APPROVAL_BUTTON_CUE_RE,
+    _STOPWORDS_TR,
+    _CANCEL_PATTERNS,
+    _FILE_SEND_VERB_RE,
+    _FILE_SEND_NOUN_RE,
+    _SENDABLE_EXTS,
+    _EXT_HINT_PATTERNS,
+    is_file_send_request,
+    _SYSTEM_NOUN_RE,
+    _SYSTEM_ACTION_RE,
+    _TELEGRAM_DELIVERY_RE,
+    is_system_scope_request,
+    _dev_session_kind,
+    classify_intent,
+    _USAGE_QUERY_EXACT_RE,
+    _USAGE_QUERY_CONTEXT_RE,
+    is_usage_query,
+    _extract_search_keywords,
+    _normalize_match_key,
+)
+from tgbot.state.memory import (  # noqa: E402,F401
+    _CHAT_MEMORY_LOCK,
+    _CHAT_MEMORY,
+    _clear_chat_memory,
+    _get_chat_memory,
+    _update_chat_memory,
+)
+from tgbot.state.pending import (  # noqa: E402,F401
+    _STATE_LOCK,
+    _PENDING_DISPATCH_LOCK,
+    _PENDING_DISPATCH_MAP,
+    _PENDING_FILE_SEND_LOCK,
+    _PENDING_FILE_SEND_MAP,
+    _STALE_ACTION_LOCK,
+    _STALE_ACTION_MAP,
+)
+from tgbot.state.chat_model import (  # noqa: E402,F401
+    _get_selected_chat_model,
+    _set_selected_chat_model,
+)
+from tgbot.services.panel_client import (  # noqa: E402,F401
+    _normalize_dashboard_url,
+    _http_json,
+    _STATUS_CACHE,
+    _STATUS_CACHE_LOCK,
+    _STATUS_CACHE_TTL,
+    _get_status_cached,
+    _fetch_courses,
+    _read_local_lock,
+    _read_local_quota,
+    _read_local_staging_pending,
+    _read_local_reviews,
+    _read_local_quarantine,
+)
+from tgbot.services.cli import (  # noqa: E402,F401
+    _CONV_CMD_RE,
+    _CONV_FIELD_RE,
+    _resolve_agy_executable,
+    _resolve_claude_executable,
+    _parse_agy_json_output,
+    _count_claude_jobs,
+)
+from tgbot.services.usage import (  # noqa: E402,F401
+    _parse_usage_tsv_fallback,
+    fetch_agy_usage,
+    _format_turkish_duration,
+    _format_reset_local,
+    format_agy_usage,
+    _CLAUDE_MONTHS,
+    _parse_claude_reset_text,
+    fetch_claude_usage_status,
+    format_claude_usage_block,
+    _agy_usage_durum_lines,
+)
+from tgbot.services.claude_gate import (  # noqa: E402,F401
+    _BACKUP_LOCK,
+    _backup_settings,
+    _backup_settings_ws,
+    _PROJECT_OPEN_PHASE_STATES,
+    _pending_project_work,
+    _active_exam_mode,
+    _backup_limits,
+    _backup_num,
+    _claude_backup_gate,
+    _claude_backup_book,
+)
+from tgbot.services.runners import (  # noqa: E402,F401
+    _kill_process_tree,
+    _KILL_EXIT_CODES,
+    _bot_child_model_pids,
+    request_chain_cancel,
+    _attempt_was_cancelled,
+    _run_watched_process,
+    _model_fallback_note,
+    _with_model_fallback_note,
+    _run_light_model_chain,
 )
 
-EXEMPT_STALE_KINDS = frozenset({"file_upload", "staging_approval", "callback", "inbox"})
+
+
 EXEMPT_STALE_COMMANDS = frozenset(
     {
         "durum",
@@ -135,247 +291,6 @@ COMMAND_CATALOG_TEXT = (
     "• /temizle — Sohbet geçmişini ve bot bağlam hafızasını sıfırlar"
 )
 
-_PLACEHOLDER_EXACT = frozenset(
-    {"", "NONE", "NULL", "PLACEHOLDER", "CHANGEME", "CHANGE_ME", "TODO"}
-)
-_SAFE_COURSE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
-_CONV_CMD_RE = re.compile(
-    r"(?:agy\s+--conversation|claude\s+--resume)\s+([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F\-]{8,64})",
-    re.IGNORECASE,
-)
-_CONV_FIELD_RE = re.compile(
-    r"ConversationId\s*[:=]\s*([0-9a-fA-F\-]{8,64})",
-    re.IGNORECASE,
-)
-
-_STATE_LOCK = threading.Lock()
-_CALLBACK_REF_LOCK = threading.Lock()
-_CALLBACK_REF_MAP: Dict[str, str] = {}
-_CALLBACK_REF_MAX = 512
-
-_PENDING_DISPATCH_LOCK = threading.Lock()
-_PENDING_DISPATCH_MAP: Dict[str, Dict[str, Any]] = {}
-_PENDING_FILE_SEND_LOCK = threading.Lock()
-_PENDING_FILE_SEND_MAP: Dict[str, str] = {}
-_STALE_ACTION_LOCK = threading.Lock()
-_STALE_ACTION_MAP: Dict[str, Dict[str, Any]] = {}
-_CHAT_MEMORY_LOCK = threading.Lock()
-_CHAT_MEMORY: Dict[str, Dict[str, Any]] = {}
-
-
-def _clear_chat_memory(chat_key: Any) -> None:
-    k = str(chat_key or "default")
-    with _CHAT_MEMORY_LOCK:
-        _CHAT_MEMORY.pop(k, None)
-
-
-def _get_chat_memory(chat_key: Any) -> Dict[str, Any]:
-    k = str(chat_key or "default")
-    with _CHAT_MEMORY_LOCK:
-        mem = _CHAT_MEMORY.get(k)
-        return dict(mem) if isinstance(mem, dict) else {
-            "last_course": "",
-            "last_files": [],
-            "recent_turns": [],
-            "conversation_id": "",
-            "last_reply": "",
-            "last_media_files": [],
-        }
-
-
-def _update_chat_memory(
-    chat_key: Any,
-    *,
-    course: str = "",
-    clear_course: bool = False,
-    files: Optional[Sequence[str]] = None,
-    user_text: str = "",
-    inbox_token: Optional[str] = None,
-    inbox_file_name: Optional[str] = None,
-    conversation_id: Optional[str] = None,
-    last_reply: Optional[str] = None,
-    last_media_files: Optional[Sequence[str]] = None,
-) -> None:
-    k = str(chat_key or "default")
-    with _CHAT_MEMORY_LOCK:
-        cur = _CHAT_MEMORY.get(k)
-        if not isinstance(cur, dict):
-            cur = {
-                "last_course": "",
-                "last_files": [],
-                "recent_turns": [],
-                "last_inbox_token": "",
-                "last_inbox_name": "",
-                "conversation_id": "",
-                "last_reply": "",
-                "last_media_files": [],
-            }
-        if clear_course:
-            cur["last_course"] = ""
-        elif course:
-            cur["last_course"] = course
-        if files:
-            cur["last_files"] = list(files)[:5]
-        if inbox_token is not None:
-            cur["last_inbox_token"] = inbox_token
-        if inbox_file_name is not None:
-            cur["last_inbox_name"] = inbox_file_name
-        if conversation_id is not None:
-            cur["conversation_id"] = conversation_id
-        if last_reply is not None:
-            cur["last_reply"] = str(last_reply)[:6000]
-        if last_media_files is not None:
-            cur["last_media_files"] = list(last_media_files)[:6]
-        if user_text and user_text.strip():
-            turns = list(cur.get("recent_turns") or [])
-            turns.append(user_text.strip()[:300])
-            cur["recent_turns"] = turns[-4:]
-        _CHAT_MEMORY[k] = cur
-
-_KIND_ALIASES = {
-    "staging": "staging",
-    "s": "staging",
-    "review": "review",
-    "r": "review",
-    "quarantine": "quarantine",
-    "q": "quarantine",
-    "tikz": "tikz",
-    "t": "tikz",
-    "excel": "excel",
-    "x": "excel",
-    "git": "git",
-    "g": "git",
-    "audit": "audit",
-    "au": "audit",
-    "pack": "pack",
-    "pk": "pack",
-    "inbox": "inbox",
-    "ib": "inbox",
-    "dispatch": "dispatch",
-    "dp": "dispatch",
-    "stale": "stale",
-    "sl": "stale",
-    "queue": "queue",
-    "qu": "queue",
-    "sys": "sys",
-    "sy": "sys",
-    "file_send": "file_send",
-    "fs": "file_send",
-    "model": "model",
-    "md": "model",
-    "dev": "dev",
-    "dv": "dev",
-    "usage": "usage",
-    "us": "usage",
-}
-_KIND_SHORT = {
-    "staging": "s",
-    "review": "r",
-    "quarantine": "q",
-    "tikz": "t",
-    "excel": "x",
-    "git": "g",
-    "audit": "au",
-    "pack": "pk",
-    "inbox": "ib",
-    "dispatch": "dp",
-    "stale": "sl",
-    "queue": "qu",
-    "sys": "sy",
-    "file_send": "fs",
-    "model": "md",
-    "dev": "dv",
-    "usage": "us",
-}
-_ACTION_SHORT = {
-    "approve": "ok",
-    "change_course": "crs",
-    "change_type": "cty",
-    "set_type": "sty",
-    "set_course": "sc",
-    "retry": "ret",
-    "reject": "rej",
-    "revert": "rev",
-    "add": "ad",
-    "run": "rn",
-    "run_model": "rm",
-    "build": "bd",
-    "cancel": "cn",
-    "course": "cr",
-    "type": "tp",
-    "urgent": "ug",
-    "auto": "at",
-    "agent": "ag",
-    "remove": "rmv",
-    "stop": "stp",
-    "download": "dl",
-    "set": "st",
-    "reply": "rp",
-    "switch": "sw",
-    "close": "cl",
-    "list": "ls",
-    "refresh": "rf",
-    "system": "sys",
-}
-
-CHAT_MODEL_PRESETS = (
-    ("h_med", "gemini-helium-medium", "⚡ Helium Medium (Hızlı)"),
-    ("h_high", "gemini-helium-high", "🧠 Helium High (Dengeli)"),
-    ("n_med", "gemini-4-neon-medium", "🔬 Neon Medium (Derin Çözüm)"),
-    # Claude models run only through Claude Code (claude.exe); they share the project quota.
-    ("cc_s", "claude:sonnet:high", "🟣 Sonnet 5.5 High (Claude Code)"),
-    ("cc_o", "claude:opus:medium", "🟣 Opus 5.5 Medium (Claude Code)"),
-)
-_CHAT_MODEL_BY_KEY = {k: (m, lbl) for k, m, lbl in CHAT_MODEL_PRESETS}
-_CHAT_MODEL_LABEL_BY_ID = {m: lbl for _, m, lbl in CHAT_MODEL_PRESETS}
-
-
-def _get_selected_chat_model(state_dir: Optional[Union[str, Path]], fallback_default: str = "gemini-helium-medium") -> str:
-    if state_dir is not None:
-        cfg_file = Path(str(state_dir)).resolve() / "telegram-chat-model.json"
-        data = _read_json_safe(cfg_file, {})
-        if isinstance(data, dict):
-            m = str(data.get("model") or "").strip()
-            if m:
-                return m
-    return fallback_default
-
-
-def _set_selected_chat_model(state_dir: Optional[Union[str, Path]], model_id: str) -> None:
-    if state_dir is not None:
-        cfg_file = Path(str(state_dir)).resolve() / "telegram-chat-model.json"
-        _write_json_atomic(
-            cfg_file,
-            {
-                "model": model_id,
-                "label": _CHAT_MODEL_LABEL_BY_ID.get(model_id, model_id),
-                "updatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
-            },
-        )
-
-
-def _match_model_preset_query(query: str) -> Optional[Tuple[str, str]]:
-    q = str(query or "").strip().lower()
-    if not q:
-        return None
-    if q in _CHAT_MODEL_BY_KEY:
-        return _CHAT_MODEL_BY_KEY[q]
-    for _, mid, lbl in CHAT_MODEL_PRESETS:
-        if q == mid.lower():
-            return mid, lbl
-    if "neon" in q:
-        return _CHAT_MODEL_BY_KEY["n_med"]
-    # Claude runs only through Claude Code (claude.exe); the old agy presets o_med/s_high are gone.
-    if "opus" in q:
-        return _CHAT_MODEL_BY_KEY["cc_o"]
-    if "sonnet" in q:
-        return _CHAT_MODEL_BY_KEY["cc_s"]
-    if ("helium" in q or "hydrogen" in q) and ("high" in q or "yüksek" in q or "yuksek" in q):
-        return _CHAT_MODEL_BY_KEY["h_high"]
-    if "helium" in q or "hydrogen" in q or "hızlı" in q or "hizli" in q or "default" in q or "varsay" in q:
-        return _CHAT_MODEL_BY_KEY["h_med"]
-    return None
-
 
 def _build_model_picker_response(
     state_dir: Optional[Union[str, Path]],
@@ -405,7 +320,6 @@ def _build_model_picker_response(
         "text": text,
         "message": f"Aktif model: {active_model}",
     }
-_ACTION_LONG = {v: k for k, v in _ACTION_SHORT.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -413,457 +327,14 @@ _ACTION_LONG = {v: k for k, v in _ACTION_SHORT.items()}
 # ---------------------------------------------------------------------------
 
 
-def _strip_quotes(value: str) -> str:
-    s = value.strip()
-    if len(s) >= 2 and (
-        (s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")
-    ):
-        return s[1:-1]
-    return s
-
-
-def _strip_inline_yaml_comment(value: str) -> str:
-    in_single = False
-    in_double = False
-    for idx, ch in enumerate(value):
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if idx == 0 or value[idx - 1].isspace():
-                return value[:idx].strip()
-    return value.strip()
-
-
-def _parse_simple_yaml(text: str) -> Dict[str, Any]:
-    """Minimal stdlib YAML parser fallback when PyYAML is unavailable."""
-    root: Dict[str, Any] = {}
-    stack: List[Tuple[int, Any]] = [(-1, root)]
-    lines = text.splitlines()
-    idx = 0
-    while idx < len(lines):
-        raw = lines[idx]
-        idx += 1
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        while len(stack) > 1 and indent <= stack[-1][0]:
-            stack.pop()
-        parent = stack[-1][1]
-        if stripped.startswith("- "):
-            val = _strip_quotes(_strip_inline_yaml_comment(stripped[2:]))
-            if isinstance(parent, list):
-                parent.append(val)
-            continue
-        if ":" not in stripped:
-            continue
-        k, v = stripped.split(":", 1)
-        k = _strip_quotes(k.strip())
-        v = _strip_inline_yaml_comment(v.strip())
-        if v == "":
-            next_is_list = False
-            for j in range(idx, len(lines)):
-                nxt = lines[j].strip()
-                if not nxt or nxt.startswith("#"):
-                    continue
-                next_is_list = nxt.startswith("- ")
-                break
-            container: Any = [] if next_is_list else {}
-            if isinstance(parent, dict):
-                parent[k] = container
-            stack.append((indent, container))
-        else:
-            if v.startswith("[") and v.endswith("]"):
-                inner = v[1:-1].strip()
-                parsed_val: Any = (
-                    [_strip_quotes(x) for x in inner.split(",") if x.strip()]
-                    if inner
-                    else []
-                )
-            elif v.lower() == "true":
-                parsed_val = True
-            elif v.lower() == "false":
-                parsed_val = False
-            elif v.lower() in ("null", "none", "~"):
-                parsed_val = None
-            elif v.isdigit():
-                parsed_val = int(v)
-            else:
-                parsed_val = _strip_quotes(v)
-            if isinstance(parent, dict):
-                parent[k] = parsed_val
-    return root
-
-
-def load_yaml_file(path: Optional[Path]) -> Dict[str, Any]:
-    """Load a YAML mapping safely using PyYAML with stdlib fallback."""
-    if path is None or not path.is_file():
-        return {}
-    try:
-        raw_text = path.read_text(encoding="utf-8-sig")
-    except OSError:
-        return {}
-    if not raw_text.strip():
-        return {}
-    try:
-        import yaml  # type: ignore
-
-        loaded = yaml.safe_load(raw_text)
-        return loaded if isinstance(loaded, dict) else {}
-    except ImportError:
-        return _parse_simple_yaml(raw_text)
-    except Exception:
-        return _parse_simple_yaml(raw_text)
-
-
-def _read_text_safe(path: Path) -> str:
-    if not path.is_file():
-        return ""
-    for enc in ("utf-8-sig", "utf-8", "cp1254", "latin-1"):
-        try:
-            return path.read_text(encoding=enc)
-        except Exception:
-            continue
-    return ""
-
-
-def _read_json_safe(path: Path, default: Any) -> Any:
-    raw = _read_text_safe(path).strip()
-    if not raw:
-        return default
-    try:
-        return json.loads(raw)
-    except Exception:
-        return default
-
-
-def _write_json_atomic(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    os.replace(str(tmp_path), str(path))
-
-
-def _is_inside(parent: Path, child: Path, allow_equal: bool = False) -> bool:
-    try:
-        p_res = parent.resolve()
-        c_res = child.resolve()
-        p_str = str(p_res)
-        c_str = str(c_res)
-        if os.name == "nt":
-            p_str = p_str.lower()
-            c_str = c_str.lower()
-        if not allow_equal and p_str == c_str:
-            return False
-        return os.path.commonpath([p_str, c_str]) == p_str
-    except Exception:
-        return False
-
-
-def is_missing_or_placeholder(value: Optional[str]) -> bool:
-    """Return True if credential string is empty or a template placeholder."""
-    if value is None:
-        return True
-    s = str(value).strip()
-    if not s:
-        return True
-    upper = s.upper()
-    if upper in _PLACEHOLDER_EXACT:
-        return True
-    if "YOUR_" in upper or "<YOUR_" in upper:
-        return True
-    if s.startswith("<") and s.endswith(">"):
-        return True
-    return False
-
-
 # ---------------------------------------------------------------------------
 # Config & .env Loading
 # ---------------------------------------------------------------------------
 
 
-def resolve_config_path(
-    config_arg: Optional[Union[str, Path]] = None,
-    core_root: Path = CORE_ROOT,
-) -> Optional[Path]:
-    """Resolve `config.yaml` from CLI arg, `AKE_CONFIG`, or repository root."""
-    candidate_str = (
-        str(config_arg).strip() if config_arg is not None else ""
-    ) or os.environ.get("AKE_CONFIG", "").strip()
-
-    if candidate_str:
-        p = Path(os.path.expandvars(candidate_str))
-        if p.is_absolute():
-            return p.resolve() if p.exists() else p
-        cwd_cand = (Path.cwd() / p).resolve()
-        if cwd_cand.is_file():
-            return cwd_cand
-        core_cand = (core_root / p).resolve()
-        if core_cand.is_file():
-            return core_cand
-        return cwd_cand
-
-    for name in ("config.yaml", "config.example.yaml"):
-        cand = core_root / name
-        if cand.is_file():
-            return cand.resolve()
-    return None
-
-
-def _parse_dotenv_file(env_path: Path) -> Dict[str, str]:
-    parsed: Dict[str, str] = {}
-    if not env_path.is_file():
-        return parsed
-    content = _read_text_safe(env_path)
-    if not content:
-        return parsed
-    for line in content.splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        if s.startswith("export "):
-            s = s[7:].strip()
-        ek, ev = s.split("=", 1)
-        ek = ek.strip()
-        ev = _strip_quotes(ev.strip())
-        if ek:
-            parsed[ek] = ev
-    return parsed
-
-
-def load_env_map(
-    config_path: Optional[Path] = None,
-    workspace_root: Optional[Path] = None,
-    core_root: Path = CORE_ROOT,
-    env_path: Optional[Path] = None,
-) -> Dict[str, str]:
-    """Load `.env` files with `os.environ` taking precedence for secrets."""
-    candidates: List[Path] = [core_root / ".env"]
-    if workspace_root is not None:
-        candidates.append(workspace_root / ".env")
-    if config_path is not None:
-        candidates.append(config_path.parent / ".env")
-    if env_path is not None:
-        candidates.append(Path(env_path))
-
-    seen: set = set()
-    env_map: Dict[str, str] = {}
-    for cand in candidates:
-        try:
-            resolved = cand.resolve()
-            key = str(resolved).lower() if os.name == "nt" else str(resolved)
-        except OSError:
-            key = str(cand)
-        if key in seen:
-            continue
-        seen.add(key)
-        env_map.update(_parse_dotenv_file(cand))
-
-    for k, v in os.environ.items():
-        if v != "":
-            env_map[k] = v
-    return env_map
-
-
-def _coerce_bool(value: Any, default: bool = False) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    if isinstance(value, str):
-        low = value.strip().lower()
-        if low in ("true", "1", "yes", "on"):
-            return True
-        if low in ("false", "0", "no", "off"):
-            return False
-    return default
-
-
-def _coerce_positive_number(
-    value: Any, default: Union[int, float], as_int: bool = False
-) -> Union[int, float]:
-    if value is None or isinstance(value, bool):
-        return default
-    try:
-        num = int(float(value)) if as_int else float(value)
-        return num if num > 0 else default
-    except (TypeError, ValueError):
-        return default
-
-
-def load_telegram_runtime_config(
-    config_arg: Optional[Union[str, Path]] = None,
-    env_path: Optional[Path] = None,
-    core_root: Path = CORE_ROOT,
-) -> Dict[str, Any]:
-    """Load Telegram, dashboard, model, and workspace config plus `.env` secrets."""
-    cfg_path = resolve_config_path(config_arg, core_root=core_root)
-    cfg = load_yaml_file(cfg_path)
-    base_dir = cfg_path.parent if cfg_path is not None else core_root
-
-    ws_raw = str(cfg.get("workspace_root") or "./workspace")
-    ws_path = Path(os.path.expandvars(ws_raw))
-    if not ws_path.is_absolute():
-        ws_path = (base_dir / ws_path).resolve()
-    else:
-        ws_path = ws_path.resolve()
-
-    state_raw = str(cfg.get("state_dir") or ".agent/scripts")
-    state_path = Path(os.path.expandvars(state_raw))
-    if not state_path.is_absolute():
-        state_path = (ws_path / state_path).resolve()
-    else:
-        state_path = state_path.resolve()
-
-    tg_cfg = cfg.get("telegram") if isinstance(cfg.get("telegram"), dict) else {}
-    tg_enabled = _coerce_bool(tg_cfg.get("enabled"), False)
-    poll_interval = _coerce_positive_number(
-        tg_cfg.get("poll_interval_sec"), DEFAULT_POLL_INTERVAL_SEC, as_int=False
-    )
-    stale_minutes = _coerce_positive_number(
-        tg_cfg.get("stale_command_minutes"), DEFAULT_STALE_MINUTES, as_int=False
-    )
-
-    dash_cfg = cfg.get("dashboard") if isinstance(cfg.get("dashboard"), dict) else {}
-    dash_host = str(dash_cfg.get("host") or DEFAULT_DASHBOARD_HOST).strip() or DEFAULT_DASHBOARD_HOST
-    connect_host = "127.0.0.1" if dash_host in ("0.0.0.0", "::", "") else dash_host
-    dash_port = int(
-        _coerce_positive_number(dash_cfg.get("port"), DEFAULT_DASHBOARD_PORT, as_int=True)
-    )
-    dashboard_url = f"http://{connect_host}:{dash_port}"
-
-    models_cfg = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
-    light_primary = str(models_cfg.get("light_primary") or DEFAULT_LIGHT_PRIMARY).strip()
-    if not light_primary:
-        light_primary = DEFAULT_LIGHT_PRIMARY
-    raw_fb = models_cfg.get("light_fallbacks")
-    if isinstance(raw_fb, list) and raw_fb:
-        light_fallbacks = [str(x).strip() for x in raw_fb if str(x).strip()]
-    else:
-        light_fallbacks = list(DEFAULT_LIGHT_FALLBACKS)
-
-    paths_cfg = cfg.get("paths") if isinstance(cfg.get("paths"), dict) else {}
-    agy_exe = str(paths_cfg.get("agy_exe") or "auto").strip() or "auto"
-
-    env_map = load_env_map(
-        config_path=cfg_path,
-        workspace_root=ws_path,
-        core_root=core_root,
-        env_path=env_path,
-    )
-    bot_token = env_map.get("TELEGRAM_BOT_TOKEN", "").strip()
-    allowed_user_id_raw = env_map.get("TELEGRAM_ALLOWED_USER_ID", "").strip()
-
-    return {
-        "config_path": str(cfg_path) if cfg_path is not None else None,
-        "config_exists": bool(cfg_path is not None and cfg_path.is_file()),
-        "workspace_root": ws_path,
-        "state_dir": state_path,
-        "telegram": {
-            "enabled": tg_enabled,
-            "poll_interval_sec": poll_interval,
-            "stale_command_minutes": stale_minutes,
-        },
-        "dashboard": {
-            "host": dash_host,
-            "port": dash_port,
-            "base_url": dashboard_url,
-        },
-        "models": {
-            "light_primary": light_primary,
-            "light_fallbacks": light_fallbacks,
-        },
-        "paths": {
-            "agy_exe": agy_exe,
-        },
-        "env": {
-            "bot_token": bot_token,
-            "allowed_user_id_raw": allowed_user_id_raw,
-        },
-    }
-
-
 # ---------------------------------------------------------------------------
 # Security Gate & Hibernate Stale-Command Guard
 # ---------------------------------------------------------------------------
-
-
-def _parse_strict_int(value: Any) -> Optional[int]:
-    if value is None or isinstance(value, (bool, float)):
-        return None
-    if isinstance(value, int):
-        return value
-    s = str(value).strip()
-    if not s or not re.fullmatch(r"[+-]?\d+", s):
-        return None
-    try:
-        return int(s)
-    except ValueError:
-        return None
-
-
-def is_authorized_user(user_id: Any, allowed_user_id_raw: Any) -> bool:
-    """Return True ONLY when `allowed_user_id_raw` is a positive int matching `user_id`."""
-    allowed_int = _parse_strict_int(allowed_user_id_raw)
-    if allowed_int is None or allowed_int <= 0:
-        return False
-    user_int = _parse_strict_int(user_id)
-    if user_int is None:
-        return False
-    return user_int == allowed_int
-
-
-def _log_unauthorized(action: str, user_id: Any, chat_id: Any = None) -> None:
-    logger.warning(
-        "Unauthorized Telegram access silently rejected (action=%s, user_id=%r, chat_id=%r)",
-        action,
-        user_id,
-        chat_id,
-    )
-
-
-def _normalize_dt_pair(
-    msg_dt: datetime, now_dt: Optional[datetime]
-) -> Tuple[datetime, datetime]:
-    if now_dt is None:
-        now_dt = (
-            datetime.now(timezone.utc)
-            if msg_dt.tzinfo is not None
-            else datetime.now()
-        )
-    if msg_dt.tzinfo is None and now_dt.tzinfo is not None:
-        msg_dt = msg_dt.replace(tzinfo=timezone.utc)
-    elif msg_dt.tzinfo is not None and now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=timezone.utc)
-    if msg_dt.tzinfo is not None and now_dt.tzinfo is not None:
-        msg_dt = msg_dt.astimezone(timezone.utc)
-        now_dt = now_dt.astimezone(timezone.utc)
-    return msg_dt, now_dt
-
-
-def is_stale_command(
-    msg_dt: Optional[datetime],
-    now_dt: Optional[datetime] = None,
-    stale_minutes: Union[int, float] = DEFAULT_STALE_MINUTES,
-    kind: str = "command",
-) -> bool:
-    """Guard against queued commands firing after sleep/hibernate.
-
-    Exempts `file_upload`, `staging_approval`, and `callback` so valid uploads
-    and staging approvals after sleep/hibernate continue to execute.
-    """
-    normalized_kind = str(kind or "command").strip().lower()
-    if normalized_kind in EXEMPT_STALE_KINDS:
-        return False
-    if msg_dt is None:
-        return False
-    norm_msg, norm_now = _normalize_dt_pair(msg_dt, now_dt)
-    age_sec = (norm_now - norm_msg).total_seconds()
-    return age_sec > float(stale_minutes) * 60.0
 
 
 # ---------------------------------------------------------------------------
@@ -1013,225 +484,14 @@ def enqueue_scoped_telegram_job(
 # ---------------------------------------------------------------------------
 
 
-def _normalize_dashboard_url(dashboard_url: Optional[str]) -> str:
-    raw = (dashboard_url or "").strip()
-    if not raw:
-        return f"http://{DEFAULT_DASHBOARD_HOST}:{DEFAULT_DASHBOARD_PORT}"
-    return raw.rstrip("/")
-
-
-def _http_json(
-    method: str,
-    url: str,
-    payload: Optional[Dict[str, Any]] = None,
-    timeout: int = 10,
-) -> Tuple[bool, Optional[int], Any, Optional[str]]:
-    headers: Dict[str, str] = {
-        "Accept": "application/json",
-        "User-Agent": "AKE-TelegramBot/1.0",
-    }
-    data_bytes: Optional[bytes] = None
-    if payload is not None:
-        data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers["Content-Type"] = "application/json; charset=utf-8"
-
-    req = urllib.request.Request(
-        url=url, data=data_bytes, headers=headers, method=method.upper()
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            code = getattr(resp, "status", None) or resp.getcode()
-            raw_body = resp.read().decode("utf-8", errors="replace").strip()
-            parsed: Any = {}
-            if raw_body:
-                try:
-                    parsed = json.loads(raw_body)
-                except ValueError:
-                    parsed = {"raw": raw_body}
-            return 200 <= int(code) < 300, int(code), parsed, None
-    except urllib.error.HTTPError as exc:
-        raw_err = ""
-        parsed_err: Any = None
-        try:
-            raw_err = exc.read().decode("utf-8", errors="replace").strip()
-            if raw_err:
-                parsed_err = json.loads(raw_err)
-        except Exception:
-            pass
-        msg = (
-            str(parsed_err.get("message"))
-            if isinstance(parsed_err, dict) and parsed_err.get("message")
-            else f"HTTP {exc.code}: {exc.reason}"
-        )
-        return False, int(exc.code), parsed_err, msg
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return False, None, None, str(exc)
-
-
 # ---------------------------------------------------------------------------
 # Tier 1: 0-Token Commands (Dashboard API + Local State Fallback)
 # ---------------------------------------------------------------------------
 
 
-def _read_local_lock(state_dir: Path) -> Dict[str, Any]:
-    lock_path = state_dir / ".running.lock"
-    pause_path = state_dir / ".pause.lock"
-    paused = pause_path.exists()
-    if not lock_path.exists():
-        return {"active": False, "paused": paused, "pid": None, "mode": None}
-    raw = _read_text_safe(lock_path).strip()
-    pid = None
-    mode = None
-    m_pid = re.search(r"PID[:=]\s*(\d+)", raw, re.I)
-    if m_pid:
-        pid = int(m_pid.group(1))
-    elif raw.isdigit():
-        pid = int(raw)
-    m_mode = re.search(r"Mode[:=]\s*([^\r\n|;]+)", raw, re.I)
-    if m_mode:
-        mode = m_mode.group(1).strip()
-    return {"active": True, "paused": paused, "pid": pid, "mode": mode}
-
-
-def _read_local_quota(state_dir: Path) -> Dict[str, Any]:
-    data = _read_json_safe(state_dir / ".gemini-quota-pause.json", None)
-    if not isinstance(data, dict):
-        return {"paused": False, "reason": None, "manualLock": False}
-    return {
-        "paused": bool(data.get("manual_lock") or data.get("retry_after") or data.get("PauseUntil")),
-        "reason": data.get("reason") or data.get("Reason"),
-        "manualLock": bool(data.get("manual_lock", False)),
-    }
-
-
-def _read_local_staging_pending(workspace_root: Optional[Path]) -> List[Dict[str, Any]]:
-    if workspace_root is None:
-        return []
-    staging_dir = Path(workspace_root) / ".agent" / "staging"
-    if not staging_dir.is_dir():
-        return []
-    pending: List[Dict[str, Any]] = []
-    for job_dir in sorted(staging_dir.iterdir(), key=lambda p: p.name):
-        if not job_dir.is_dir():
-            continue
-        manifest = _read_json_safe(job_dir / "manifest.json", None)
-        if not isinstance(manifest, dict):
-            continue
-        status = str(manifest.get("status") or "pending").lower()
-        if status in ("ready_for_approval", "pending"):
-            item = dict(manifest)
-            item.setdefault("jobId", str(item.get("job_id") or job_dir.name))
-            pending.append(item)
-    return pending
-
-
-def _read_local_reviews(
-    workspace_root: Optional[Path], state_dir: Optional[Path]
-) -> List[Dict[str, Any]]:
-    items: List[Dict[str, Any]] = []
-    seen: set = set()
-    if workspace_root is not None:
-        review_dir = Path(workspace_root) / "_Inceleme_Gerekli"
-        if review_dir.is_dir():
-            for p in sorted(review_dir.rglob("*"), key=lambda x: x.name.lower()):
-                if p.is_file():
-                    seen.add(p.name.lower())
-                    items.append({"fileName": p.name, "predictedCourse": ""})
-    if state_dir is not None:
-        triage = _read_json_safe(Path(state_dir) / "triyaj-kayitlari.json", [])
-        if isinstance(triage, list):
-            for rec in triage:
-                if not isinstance(rec, dict):
-                    continue
-                if rec.get("needs_review") is not True and rec.get("needsReview") is not True:
-                    continue
-                fname = str(
-                    rec.get("fileName") or rec.get("FileName") or rec.get("filename") or ""
-                ).strip()
-                if fname and fname.lower() not in seen:
-                    seen.add(fname.lower())
-                    items.append(
-                        {
-                            "fileName": fname,
-                            "predictedCourse": str(
-                                rec.get("predictedCourse") or rec.get("Course") or ""
-                            ),
-                        }
-                    )
-    return items
-
-
-def _read_local_quarantine(
-    workspace_root: Optional[Path], state_dir: Optional[Path]
-) -> List[Dict[str, Any]]:
-    items: List[Dict[str, Any]] = []
-    seen: set = set()
-    if workspace_root is not None:
-        q_dir = Path(workspace_root) / "_Karantina"
-        if q_dir.is_dir():
-            for p in sorted(q_dir.rglob("*"), key=lambda x: x.name.lower()):
-                if p.is_file():
-                    seen.add(p.name.lower())
-                    items.append({"filename": p.name, "status": "quarantined"})
-    if state_dir is not None:
-        records = _read_json_safe(Path(state_dir) / "karantina-kayitlari.json", [])
-        if isinstance(records, list):
-            for rec in records:
-                if not isinstance(rec, dict):
-                    continue
-                if str(rec.get("status") or "").lower() == "quarantined":
-                    fname = str(rec.get("filename") or "").strip()
-                    if fname and fname.lower() not in seen:
-                        seen.add(fname.lower())
-                        items.append(rec)
-    return items
-
-
-def _session_provider(session: Dict[str, Any]) -> str:
-    """Which CLI ran a session record: the recorded Provider, else the model spec.
-    Only `claude:<model>` runs on Claude Code; `claude-opus-...` style ids are agy's Claude models."""
-    prov = str(session.get("Provider") or "").strip().lower()
-    if prov in ("claude", "agy"):
-        return prov
-    return _parse_model_spec(str(session.get("Model") or ""))[0]
-
-
-def _resume_hint(session: Dict[str, Any]) -> str:
-    """Resume command for a session record, by engine (Claude Code or agy)."""
-    cid = str(session.get("ConversationId") or "").strip()
-    if not cid:
-        return ""
-    if _session_provider(session) == "claude":
-        return f"claude --resume {cid}"
-    return f"agy --conversation {cid}"
-
-
 def _short_target(session: Dict[str, Any], limit: int = 90) -> str:
     t = str(session.get("Target") or "Bilinmiyor").strip().splitlines()[0].strip()
     return t if len(t) <= limit else t[: limit - 1] + "…"
-
-
-def _engine_icon(session: Dict[str, Any]) -> str:
-    return "🟣" if _session_provider(session) == "claude" else "🔷"
-
-
-def _count_claude_jobs(timeout: int = 6) -> Optional[int]:
-    """Number of headless `claude.exe -p` agent jobs (ignores 0-token /usage probes)."""
-    if os.name != "nt":
-        return None
-    ps = (
-        "@(Get-CimInstance Win32_Process -Filter \"name='claude.exe'\" | "
-        "Where-Object { $_.CommandLine -match ' -p ' -and $_.CommandLine -notmatch '/usage' }).Count"
-    )
-    try:
-        cp = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, text=True, timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return int((cp.stdout or "").strip().splitlines()[-1])
-    except Exception:
-        return None
 
 
 def _claude_side_status(state_p: Optional[Path], ws_p: Optional[Path]) -> Dict[str, Any]:
@@ -1281,37 +541,6 @@ def _claude_side_status(state_p: Optional[Path], ws_p: Optional[Path]) -> Dict[s
                 state = f"Faz {cur.get('faz_no')} {cur.get('durum')}"
             auto = (d.get("kisitlar") or {}).get("otomatik_tetikleme_uygun") if isinstance(d.get("kisitlar"), dict) else None
             out["projects"].append(f"{pf.parents[1].name}: {done}/{len(fazlar)} faz · {state}" + ("" if auto else " (otomatik kapalı)"))
-    return out
-
-
-def _agy_usage_durum_lines(usage_result: Optional[Dict[str, Any]], now_dt: Optional[datetime] = None) -> List[str]:
-    """Compact one-line-per-group agy quota summary for /durum (0-token `agy usage`)."""
-    if not isinstance(usage_result, dict):
-        return []
-    if not usage_result.get("ok"):
-        return [f"• Kota: okunamadı ({str(usage_result.get('error') or '?')[:80]})"]
-    now_local = (now_dt.astimezone() if (now_dt and now_dt.tzinfo) else datetime.now().astimezone())
-    out: List[str] = []
-    for grp in usage_result.get("groups") or []:
-        low_g = str(grp.get("name") or "").lower()
-        gname = "Gemini" if "gemini" in low_g else ("Claude/GPT" if ("claude" in low_g or "gpt" in low_g) else (str(grp.get("name") or "Modeller")))
-        parts: List[str] = []
-        worst = 100
-        for b in grp.get("buckets") or []:
-            win = str(b.get("window") or "").lower()
-            label = "haftalık" if win == "weekly" else ("5s" if win == "5h" else (str(b.get("name") or "limit")))
-            if b.get("disabled"):
-                parts.append(f"{label} devre dışı")
-                continue
-            pct = int(round(max(0.0, min(1.0, float(b.get("remaining_fraction") or 0.0))) * 100))
-            worst = min(worst, pct)
-            txt = f"{label} %{pct}"
-            reset = _format_reset_local(b.get("reset_time"), now_local)
-            if reset and pct < 100:
-                txt += f" (↻ {reset.split(' (')[0]})"
-            parts.append(txt)
-        dot = "🟢" if worst >= 50 else ("🟡" if worst >= 20 else "🔴")
-        out.append(f"• {dot} {gname}: " + (" · ".join(parts) if parts else "veri yok"))
     return out
 
 
@@ -1499,517 +728,6 @@ def _register_stale_action(action_spec: Dict[str, Any]) -> Tuple[str, List[List[
     return token, buttons
 
 
-_USAGE_QUERY_EXACT_RE = re.compile(
-    r"^\s*(?:kota|kotam|limitim|limitlerim|usage|agy\s+usage)\s*\??\s*$",
-    re.IGNORECASE,
-)
-_USAGE_QUERY_CONTEXT_RE = re.compile(
-    r"(?:"
-    r"(?:haftal[ıi]k|5\s*saat(?:lik)?|be[şs]\s*saat(?:lik)?|agy|model|hesap|token)\s+(?:limit|kota)"
-    r"|(?:limit|kota)(?:[ıi]?m[ıi]?|lar[ıi]m[ıi]?|lerim[ıi]?)?\s+(?:ne\s*durumda|ne\s*kadar|ka[çc]|g[oö]ster|nedir|kald[ıi]|reset|yenilen)"
-    r"|kalan\s+(?:limit|kota)"
-    r"|\b(?:agy\s+usage|kota\s+durumu|kota\s+g[oö]ster|limit\s+durumu|limitleri\s+g[oö]ster)\b"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def is_usage_query(text: str) -> bool:
-    """Detect natural-language quota/usage questions without catching math/engineering 'limit' queries."""
-    s = str(text or "").strip()
-    if not s or len(s) > 90:
-        return False
-    return bool(_USAGE_QUERY_EXACT_RE.match(s) or _USAGE_QUERY_CONTEXT_RE.search(s))
-
-
-def _parse_usage_tsv_fallback(raw_text: str) -> List[Dict[str, Any]]:
-    """Parse tab-separated `agy usage` lines into structured group/bucket dicts."""
-    groups_by_name: Dict[str, Dict[str, Any]] = {}
-    group_order: List[str] = []
-    for ln in str(raw_text or "").splitlines():
-        parts = ln.split("\t")
-        if len(parts) < 3:
-            continue
-        gname = parts[0].strip()
-        bname = parts[1].strip()
-        val_raw = parts[2].strip()
-        reset_raw = parts[3].strip() if len(parts) >= 4 else ""
-        if not gname or not bname:
-            continue
-        if gname not in groups_by_name:
-            groups_by_name[gname] = {"name": gname, "buckets": []}
-            group_order.append(gname)
-        low_b = bname.lower()
-        window = "weekly" if "weekly" in low_b else ("5h" if ("five" in low_b or "5" in low_b) else "")
-        disabled = val_raw.lower() == "disabled"
-        frac = 0.0
-        if not disabled:
-            m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", val_raw)
-            if m_pct:
-                frac = max(0.0, min(1.0, float(m_pct.group(1)) / 100.0))
-        groups_by_name[gname]["buckets"].append(
-            {
-                "name": bname,
-                "window": window,
-                "remaining_fraction": frac,
-                "disabled": disabled,
-                "reset_time": reset_raw or None,
-            }
-        )
-    return [groups_by_name[k] for k in group_order]
-
-
-def fetch_agy_usage(
-    agy_exe_cfg: str = "auto",
-    *,
-    timeout: int = 15,
-    runner: Optional[Callable[[List[str]], Tuple[int, str, str]]] = None,
-) -> Dict[str, Any]:
-    """Run 0-token `agy usage --json` directly (independent of terminal width/TUI)."""
-    exe_path = "agy" if runner is not None else _resolve_agy_executable(agy_exe_cfg)
-    if not exe_path:
-        return {"ok": False, "error": "agy.exe bulunamadı.", "groups": []}
-
-    cmd = [exe_path, "usage", "--json"]
-    try:
-        if runner is not None:
-            rc, stdout, stderr = runner(cmd)
-        else:
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                creationflags=creationflags,
-            )
-            rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"agy usage komutu {timeout} sn içinde yanıt vermedi.", "groups": []}
-    except Exception as exc:
-        return {"ok": False, "error": f"agy usage çalıştırılamadı: {exc}", "groups": []}
-
-    raw_out = (stdout or "").strip()
-    if rc != 0 and not raw_out:
-        err_msg = (stderr or "").strip() or f"Çıkış kodu: {rc}"
-        return {"ok": False, "error": err_msg[:240], "groups": []}
-
-    parsed_obj: Optional[Dict[str, Any]] = None
-    if raw_out:
-        try:
-            cand = json.loads(raw_out)
-            if isinstance(cand, dict):
-                parsed_obj = cand
-        except ValueError:
-            for ln in reversed(raw_out.splitlines()):
-                s = ln.strip()
-                if s.startswith("{"):
-                    try:
-                        cand = json.loads(s)
-                        if isinstance(cand, dict):
-                            parsed_obj = cand
-                            break
-                    except ValueError:
-                        continue
-
-    groups: List[Dict[str, Any]] = []
-    if isinstance(parsed_obj, dict):
-        cmd_block = parsed_obj.get("command")
-        data_block = cmd_block.get("data") if isinstance(cmd_block, dict) else None
-        raw_groups = data_block.get("groups") if isinstance(data_block, dict) else None
-        if isinstance(raw_groups, list) and raw_groups:
-            for grp in raw_groups:
-                if not isinstance(grp, dict):
-                    continue
-                gname = str(grp.get("name") or "Modeller").strip()
-                raw_buckets = grp.get("buckets") if isinstance(grp.get("buckets"), list) else []
-                norm_buckets: List[Dict[str, Any]] = []
-                for b in raw_buckets:
-                    if not isinstance(b, dict):
-                        continue
-                    norm_buckets.append(
-                        {
-                            "id": str(b.get("id") or "").strip(),
-                            "name": str(b.get("name") or "").strip(),
-                            "window": str(b.get("window") or "").strip().lower(),
-                            "remaining_fraction": float(b.get("remaining_fraction") or 0.0),
-                            "disabled": bool(b.get("disabled")),
-                            "reset_time": str(b.get("reset_time") or "").strip() or None,
-                            "description": str(b.get("description") or "").strip(),
-                        }
-                    )
-                groups.append({"name": gname, "buckets": norm_buckets})
-        elif parsed_obj.get("response"):
-            groups = _parse_usage_tsv_fallback(str(parsed_obj.get("response") or ""))
-    else:
-        groups = _parse_usage_tsv_fallback(raw_out)
-
-    if not groups:
-        err_detail = (stderr or raw_out or "Boş yanıt").strip()[:220]
-        return {"ok": False, "error": f"Kota verisi ayrıştırılamadı ({err_detail})", "groups": []}
-
-    return {
-        "ok": True,
-        "groups": groups,
-        "status": str((parsed_obj or {}).get("status") or "SUCCESS"),
-    }
-
-
-def _format_turkish_duration(total_seconds: float) -> str:
-    sec = int(total_seconds)
-    if sec <= 0:
-        return "az önce / yenileniyor"
-    if sec < 60:
-        return "<1 dk"
-    days, rem = divmod(sec, 86400)
-    hours, rem = divmod(rem, 3600)
-    minutes = rem // 60
-    parts: List[str] = []
-    if days > 0:
-        parts.append(f"{days} gün")
-    if hours > 0:
-        parts.append(f"{hours} sa")
-    if days == 0 and minutes > 0:
-        parts.append(f"{minutes} dk")
-    return " ".join(parts) if parts else "<1 dk"
-
-
-def _format_reset_local(reset_iso: Optional[str], now_local: datetime) -> Optional[str]:
-    if not reset_iso:
-        return None
-    try:
-        iso_norm = reset_iso.strip()
-        if iso_norm.endswith("Z"):
-            iso_norm = iso_norm[:-1] + "+00:00"
-        dt_utc = datetime.fromisoformat(iso_norm)
-        if dt_utc.tzinfo is None:
-            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
-        dt_local = dt_utc.astimezone(now_local.tzinfo)
-    except Exception:
-        return reset_iso
-
-    day_diff = (dt_local.date() - now_local.date()).days
-    if day_diff == 0:
-        clock_str = f"Bugün {dt_local.strftime('%H:%M')}"
-    elif day_diff == 1:
-        clock_str = f"Yarın {dt_local.strftime('%H:%M')}"
-    else:
-        clock_str = dt_local.strftime("%d.%m.%Y %H:%M")
-
-    rem_str = _format_turkish_duration((dt_local - now_local).total_seconds())
-    return f"{clock_str} ({rem_str})"
-
-
-def format_agy_usage(
-    usage_result: Dict[str, Any],
-    *,
-    now_dt: Optional[datetime] = None,
-    wake_prefix: str = "",
-) -> str:
-    """Format `fetch_agy_usage` output into clean, terminal-independent Telegram plain text."""
-    if not usage_result.get("ok"):
-        return f"{wake_prefix}⚠️ agy kota bilgisi alınamadı: {usage_result.get('error') or 'Bilinmeyen hata'}"
-
-    if now_dt is not None:
-        now_local = now_dt.astimezone() if now_dt.tzinfo is not None else now_dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
-    else:
-        now_local = datetime.now().astimezone()
-
-    lines: List[str] = [f"{wake_prefix}📊 Antigravity (agy) Kota & Limit Durumu"]
-    for grp in usage_result.get("groups") or []:
-        gname = str(grp.get("name") or "Modeller").strip()
-        low_g = gname.lower()
-        icon = "🔷" if "gemini" in low_g else ("🟣" if ("claude" in low_g or "gpt" in low_g) else "🔹")
-        lines.append(f"\n{icon} {gname}")
-
-        buckets = grp.get("buckets") or []
-        if not buckets:
-            lines.append("• Veri yok")
-            continue
-
-        for b in buckets:
-            win = str(b.get("window") or "").lower()
-            bname = str(b.get("name") or "").strip()
-            if win == "weekly" or "weekly" in bname.lower():
-                label = "Haftalık"
-            elif win == "5h" or "five hour" in bname.lower() or "5-hour" in bname.lower():
-                label = "5 Saatlik"
-            else:
-                label = bname or "Limit"
-
-            if b.get("disabled"):
-                lines.append(f"• ⚪ {label}: Devre dışı (haftalık limit dolduğu için uygulanmıyor)")
-                continue
-
-            frac = max(0.0, min(1.0, float(b.get("remaining_fraction") or 0.0)))
-            pct = int(round(frac * 100))
-            filled = max(0, min(10, int(round(frac * 10))))
-            bar = "█" * filled + "░" * (10 - filled)
-            dot = "🟢" if pct >= 50 else ("🟡" if pct >= 20 else "🔴")
-            lines.append(f"• {dot} {label}: [{bar}] %{pct}")
-            reset_fmt = _format_reset_local(b.get("reset_time"), now_local)
-            if reset_fmt:
-                lines.append(f"  ↻ Yenilenme: {reset_fmt}")
-
-    lines.append(f"\n🕒 Sorgu: {now_local.strftime('%H:%M:%S')} (0 token · agy usage)")
-    return "\n".join(lines)
-
-
-_CLAUDE_MONTHS = {m: i for i, m in enumerate(
-    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
-
-
-def _parse_claude_reset_text(text: Optional[str], now_local: datetime) -> Optional[str]:
-    """Turn Claude /usage reset text ("Dec 12, 4:20pm (Europe/Istanbul)", "5pm") into a local ISO timestamp."""
-    if not text:
-        return None
-    m = re.search(
-        r"(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s*(?:at\s+)?)?"
-        r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>am|pm)",
-        text,
-        re.IGNORECASE,
-    )
-    if not m:
-        return None
-    try:
-        hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "pm" else 0)
-        minute = int(m.group("mi") or 0)
-        tz = now_local.tzinfo
-        tz_m = re.search(r"\(([A-Za-z_]+/[A-Za-z_/]+)\)", text)
-        if re.search(r"\((?:UTC|GMT)\)", text):
-            tz = timezone.utc
-        elif tz_m:
-            try:
-                from zoneinfo import ZoneInfo
-                tz = ZoneInfo(tz_m.group(1))
-            except Exception:
-                tz = now_local.tzinfo
-        now_tz = now_local.astimezone(tz)
-        if m.group("mon"):
-            month = _CLAUDE_MONTHS.get(m.group("mon").lower()[:3])
-            if not month:
-                return None
-            dt = now_tz.replace(month=month, day=int(m.group("day")), hour=hour, minute=minute, second=0, microsecond=0)
-            if dt < now_tz - timedelta(days=180):  # Dec -> Jan rollover
-                dt = dt.replace(year=dt.year + 1)
-        else:
-            dt = now_tz.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if dt < now_tz:
-                dt += timedelta(days=1)
-        return dt.isoformat()
-    except Exception:
-        return None
-
-
-def fetch_claude_usage_status(
-    claude_exe_cfg: str = "auto",
-    *,
-    state_dir: Optional[Union[str, Path]] = None,
-    now_dt: Optional[datetime] = None,
-    timeout: int = 8,
-    runner: Optional[Callable[[List[str]], Tuple[int, str, str]]] = None,
-) -> Dict[str, Any]:
-    """Gather 0-token Claude Code (claude.exe) auth, rate-limit pause, and recent project session telemetry."""
-    now_local = (
-        now_dt.astimezone()
-        if (now_dt is not None and now_dt.tzinfo is not None)
-        else (now_dt.replace(tzinfo=datetime.now().astimezone().tzinfo) if now_dt is not None else datetime.now().astimezone())
-    )
-    exe_path = "claude" if runner is not None else _resolve_claude_executable(claude_exe_cfg)
-    result: Dict[str, Any] = {
-        "installed": bool(exe_path),
-        "logged_in": False,
-        "plan_tier": "",
-        "auth_error": "",
-        "paused": False,
-        "pause_until": "",
-        "session_used_pct": None,
-        "session_remaining_pct": None,
-        "session_reset": "",
-        "weekly_used_pct": None,
-        "weekly_remaining_pct": None,
-        "weekly_reset": "",
-        "sessions_5h": 0,
-        "sessions_7d": 0,
-        "tokens_5h": 0,
-        "tokens_7d": 0,
-    }
-    if exe_path:
-        cmd = [exe_path, "auth", "status"]
-        try:
-            if runner is not None:
-                rc, stdout, stderr = runner(cmd)
-            else:
-                kwargs: Dict[str, Any] = {
-                    "capture_output": True,
-                    "text": True,
-                    "encoding": "utf-8",
-                    "errors": "replace",
-                    "timeout": timeout,
-                    "stdin": subprocess.DEVNULL,
-                }
-                if os.name == "nt":
-                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                proc = subprocess.run(cmd, **kwargs)
-                rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
-            raw = (stdout or "").strip()
-            if raw:
-                start_i = raw.find("{")
-                end_i = raw.rfind("}")
-                if start_i >= 0 and end_i > start_i:
-                    obj = json.loads(raw[start_i : end_i + 1])
-                    if isinstance(obj, dict):
-                        result["logged_in"] = bool(obj.get("loggedIn"))
-                        result["plan_tier"] = str(obj.get("planTier") or obj.get("subscriptionType") or "").strip()
-            elif rc != 0:
-                result["auth_error"] = (stderr or "").strip()[:120]
-        except Exception as exc:
-            result["auth_error"] = str(exc)[:120]
-
-        if result["logged_in"]:
-            usage_cmd = [exe_path, "-p", "/usage", "--no-session-persistence", "--output-format", "text"]
-            try:
-                if runner is not None:
-                    urc, uout, _uerr = runner(usage_cmd)
-                else:
-                    ukwargs: Dict[str, Any] = {
-                        "capture_output": True,
-                        "text": True,
-                        "encoding": "utf-8",
-                        "errors": "replace",
-                        "timeout": max(timeout, 12),
-                        "stdin": subprocess.DEVNULL,
-                    }
-                    if os.name == "nt":
-                        ukwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                    uproc = subprocess.run(usage_cmd, **ukwargs)
-                    urc, uout = uproc.returncode, uproc.stdout or ""
-                if urc == 0 and uout:
-                    # Claude may insert extra fields between "used" and "resets",
-                    # e.g. "26% used · 40m of 5h · resets Dec 12, 4:20pm (Europe/Istanbul)".
-                    m_sess = re.search(
-                        r"Current\s+session\s*:\s*(\d+)\s*%\s*used(?:[^\r\n]*?\bresets\s+([^\r\n]+))?",
-                        uout,
-                        re.IGNORECASE,
-                    )
-                    if m_sess:
-                        u_pct = max(0, min(100, int(m_sess.group(1))))
-                        result["session_used_pct"] = u_pct
-                        result["session_remaining_pct"] = 100 - u_pct
-                        result["session_reset"] = (m_sess.group(2) or "").strip()
-                    m_week = re.search(
-                        r"Current\s+week(?:\s*\([^)]*\))?\s*:\s*(\d+)\s*%\s*used(?:[^\r\n]*?\bresets\s+([^\r\n]+))?",
-                        uout,
-                        re.IGNORECASE,
-                    )
-                    if m_week:
-                        w_pct = max(0, min(100, int(m_week.group(1))))
-                        result["weekly_used_pct"] = w_pct
-                        result["weekly_remaining_pct"] = 100 - w_pct
-                        result["weekly_reset"] = (m_week.group(2) or "").strip()
-            except Exception:
-                pass
-
-    result["session_reset_iso"] = _parse_claude_reset_text(result["session_reset"], now_local)
-    result["weekly_reset_iso"] = _parse_claude_reset_text(result["weekly_reset"], now_local)
-
-    state_p = Path(state_dir).resolve() if state_dir is not None else None
-    if state_p is not None and state_p.is_dir():
-        pause_p = state_p / ".claude-quota-pause.json"
-        if pause_p.is_file():
-            pdata = _read_json_safe(pause_p, None)
-            if isinstance(pdata, dict) and pdata.get("retry_after"):
-                try:
-                    until_dt = datetime.fromisoformat(str(pdata["retry_after"]).replace("Z", "+00:00"))
-                    if until_dt.tzinfo is None:
-                        until_dt = until_dt.replace(tzinfo=now_local.tzinfo)
-                    if now_local < until_dt.astimezone(now_local.tzinfo):
-                        result["paused"] = True
-                        result["pause_until"] = until_dt.astimezone(now_local.tzinfo).strftime("%H:%M")
-                except Exception:
-                    pass
-
-        sessions_p = state_p / "oturumlar.json"
-        sessions = _read_json_safe(sessions_p, [])
-        if isinstance(sessions, list):
-            cutoff_5h = now_local - timedelta(hours=5)
-            cutoff_7d = now_local - timedelta(days=7)
-            for s in sessions:
-                if not isinstance(s, dict):
-                    continue
-                prov = str(s.get("Provider") or "").strip().lower()
-                mod = str(s.get("Model") or "").strip().lower()
-                if prov != "claude" and not mod.startswith("claude:"):
-                    continue
-                ts_raw = str(s.get("Timestamp") or "").strip()
-                if not ts_raw:
-                    continue
-                try:
-                    sdt = datetime.strptime(ts_raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=now_local.tzinfo)
-                except ValueError:
-                    continue
-                tok = 0
-                try:
-                    if s.get("TotalTokens") is not None:
-                        tok = int(s.get("TotalTokens"))
-                except (TypeError, ValueError):
-                    tok = 0
-                if sdt >= cutoff_7d:
-                    result["sessions_7d"] += 1
-                    result["tokens_7d"] += tok
-                if sdt >= cutoff_5h:
-                    result["sessions_5h"] += 1
-                    result["tokens_5h"] += tok
-    return result
-
-
-def format_claude_usage_block(claude_status: Optional[Dict[str, Any]]) -> str:
-    if not isinstance(claude_status, dict) or not claude_status.get("installed"):
-        return ""
-    plan = str(claude_status.get("plan_tier") or "").strip().capitalize()
-    title_suffix = f" ({plan})" if plan else ""
-    lines: List[str] = [f"\n🟣 Claude Code{title_suffix} — Proje Motoru"]
-    if claude_status.get("paused"):
-        until = claude_status.get("pause_until") or "?"
-        lines.append(f"• 🔴 Durum: Rate-limit beklemede (↻ {until})")
-    elif not claude_status.get("logged_in"):
-        err = claude_status.get("auth_error") or "claude auth login gerekli"
-        lines.append(f"• 🔴 Durum: Oturum kapalı ({err})")
-        return "\n".join(lines)
-
-    w_rem = claude_status.get("weekly_remaining_pct")
-    s_rem = claude_status.get("session_remaining_pct")
-    if w_rem is not None:
-        wp = max(0, min(100, int(w_rem)))
-        wfilled = max(0, min(10, int(round(wp / 10.0))))
-        wbar = "█" * wfilled + "░" * (10 - wfilled)
-        wdot = "🟢" if wp >= 50 else ("🟡" if wp >= 20 else "🔴")
-        lines.append(f"• {wdot} Haftalık: [{wbar}] %{wp} kalan (%{100 - wp} kullanıldı)")
-        if claude_status.get("weekly_reset"):
-            _fmt = _format_reset_local(claude_status.get("weekly_reset_iso"), datetime.now().astimezone()) if claude_status.get("weekly_reset_iso") else None
-            lines.append(f"  ↻ Yenilenme: {_fmt or claude_status['weekly_reset']}")
-    if s_rem is not None:
-        sp = max(0, min(100, int(s_rem)))
-        sfilled = max(0, min(10, int(round(sp / 10.0))))
-        sbar = "█" * sfilled + "░" * (10 - sfilled)
-        sdot = "🟢" if sp >= 50 else ("🟡" if sp >= 20 else "🔴")
-        lines.append(f"• {sdot} 5 Saatlik: [{sbar}] %{sp} kalan (%{100 - sp} kullanıldı)")
-        if claude_status.get("session_reset"):
-            _fmt = _format_reset_local(claude_status.get("session_reset_iso"), datetime.now().astimezone()) if claude_status.get("session_reset_iso") else None
-            lines.append(f"  ↻ Yenilenme: {_fmt or claude_status['session_reset']}")
-
-    if w_rem is None and s_rem is None:
-        lines.append("• 🟢 Durum: Müsait (Oturum aktif · Yalnızca projeler)")
-
-    s5 = int(claude_status.get("sessions_5h") or 0)
-    s7 = int(claude_status.get("sessions_7d") or 0)
-    if s5 > 0 or s7 > 0:
-        lines.append(f"• 📈 Proje Oturumu: Son 5s: {s5} · Son 7g: {s7}")
-    return "\n".join(lines)
-
-
 def _handle_usage_command(
     *,
     agy_exe_cfg: str = "auto",
@@ -2049,17 +767,6 @@ def _handle_usage_command(
         "text": txt,
         "message": "Kota güncellendi." if usage_res.get("ok") else (usage_res.get("error") or "Kota alınamadı."),
     }
-
-
-# agy models first; the trailing Claude Code model is a gated backup (_claude_backup_gate).
-_DEV_FALLBACK_MODELS = ("gemini-4-neon-medium", "gemini-helium-high", "claude:sonnet:high")
-
-
-def _dev_model_chain(selected: str) -> List[str]:
-    sel = str(selected or "").strip() or "gemini-4-neon-medium"
-    if any(k in sel.lower() for k in ("helium", "hydrogen")):
-        sel = "gemini-4-neon-medium"
-    return [sel] + [m for m in _DEV_FALLBACK_MODELS if m != sel]
 
 
 def _dev_turn_chain(state_p: Optional[Path], sess: Optional[Dict[str, Any]], fallback: str = "") -> List[str]:
@@ -2853,53 +1560,6 @@ def handle_command(
 # ---------------------------------------------------------------------------
 
 
-def _encode_callback_data(kind: str, action: str, item_id: str) -> str:
-    long_data = f"{kind}:{action}:{item_id}"
-    if len(long_data.encode("utf-8")) <= 64:
-        return long_data
-
-    short_k = _KIND_SHORT.get(kind, kind[:1])
-    short_a = _ACTION_SHORT.get(action, action[:3])
-    short_data = f"{short_k}:{short_a}:{item_id}"
-    if len(short_data.encode("utf-8")) <= 64:
-        return short_data
-
-    digest = hashlib.sha1(item_id.encode("utf-8")).hexdigest()[:12]
-    ref_token = f"ref_{digest}"
-    with _CALLBACK_REF_LOCK:
-        if len(_CALLBACK_REF_MAP) >= _CALLBACK_REF_MAX:
-            oldest_key = next(iter(_CALLBACK_REF_MAP))
-            _CALLBACK_REF_MAP.pop(oldest_key, None)
-        _CALLBACK_REF_MAP[ref_token] = item_id
-    return f"{short_k}:{short_a}:{ref_token}"
-
-
-def _decode_callback_data(callback_data: str) -> Tuple[str, str, str, Optional[str]]:
-    """Decode `kind:action:item_id` or `kind:set_course:course:item_id` safely."""
-    parts = str(callback_data or "").split(":", 3)
-    if len(parts) < 3:
-        raise ValueError(f"Invalid callback_data format: {callback_data!r}")
-    raw_kind = parts[0].strip().lower()
-    raw_action = parts[1].strip().lower()
-    kind = _KIND_ALIASES.get(raw_kind, raw_kind)
-    action = _ACTION_LONG.get(raw_action, raw_action)
-
-    course: Optional[str] = None
-    if action in ("set_course", "set_type") and len(parts) == 4:
-        course = parts[2].strip()
-        raw_item = parts[3].strip()
-    else:
-        raw_item = ":".join(parts[2:]).strip()
-
-    if raw_item.startswith("ref_"):
-        with _CALLBACK_REF_LOCK:
-            resolved = _CALLBACK_REF_MAP.get(raw_item, raw_item)
-        item_id = resolved
-    else:
-        item_id = raw_item
-    return kind, action, item_id, course
-
-
 def build_approval_buttons(kind: str, item_id: str) -> List[List[Dict[str, str]]]:
     """Build inline approval button rows (`text` + <=64B `callback_data`) by kind."""
     norm_kind = _KIND_ALIASES.get(str(kind or "").strip().lower(), "")
@@ -2983,98 +1643,6 @@ def _lookup_review_course(base_url: str, item_id: str, timeout: int) -> str:
         fname = str(entry.get("fileName") or "").strip()
         if fname == item_id:
             return str(entry.get("predictedCourse") or "").strip()
-    return ""
-
-
-_STATUS_CACHE: Dict[str, Any] = {}
-_STATUS_CACHE_LOCK = threading.Lock()
-_STATUS_CACHE_TTL = 20.0
-
-
-def _get_status_cached(base_url: str, timeout: int) -> Tuple[bool, Any]:
-    """One `/api/status` fetch shared by course lookup and the health snapshot (20 s TTL).
-
-    A chat message used to fetch the ~70 KB payload twice before the model even started.
-    """
-    now = time.time()
-    with _STATUS_CACHE_LOCK:
-        hit = _STATUS_CACHE.get(base_url)
-        if hit and now - hit[0] < _STATUS_CACHE_TTL:
-            return True, hit[1]
-    ok, _code, data, _err = _http_json("GET", f"{base_url}/api/status", timeout=timeout)
-    if ok and isinstance(data, dict):
-        with _STATUS_CACHE_LOCK:
-            _STATUS_CACHE[base_url] = (time.time(), data)
-    return ok, data
-
-
-def _fetch_courses(base_url: str, timeout: int) -> List[str]:
-    ok, data = _get_status_cached(base_url, timeout)
-    if ok and isinstance(data, dict) and isinstance(data.get("courses"), list):
-        return [str(c).strip() for c in data["courses"] if str(c).strip()]
-    return []
-
-
-_PROFILE_CACHE: Dict[str, Any] = {}
-
-
-def _workspace_profile() -> Dict[str, Any]:
-    """Active profile's workspace.json (courses, course_skill_rules ...); cached.
-
-    Course IDs and course-specific skill routing are profile data and must never be
-    hard-coded in the open-source core.
-    """
-    if "data" in _PROFILE_CACHE:
-        return _PROFILE_CACHE["data"]
-    data: Dict[str, Any] = {}
-    try:
-        cfg_p = resolve_config_path(None)
-        cfg = load_yaml_file(cfg_p) if cfg_p else {}
-        cands: List[Path] = []
-        if cfg_p:
-            cands.append(Path(cfg_p).parent / "workspace.json")
-        ws_root = str(cfg.get("workspace_root") or os.environ.get("AKE_WORKSPACE_ROOT") or "").strip()
-        if ws_root:
-            cands.append(Path(ws_root) / ".agent" / "config" / "workspace.json")
-        for cand in cands:
-            if cand.is_file():
-                loaded = json.loads(cand.read_text(encoding="utf-8-sig"))
-                if isinstance(loaded, dict):
-                    data = loaded
-                    break
-    except Exception:
-        data = {}
-    _PROFILE_CACHE["data"] = data
-    return data
-
-
-def _profile_courses() -> List[str]:
-    return [str(c).strip() for c in (_workspace_profile().get("courses") or []) if str(c).strip()]
-
-
-def _profile_course_skill(course: str, text_low: str) -> str:
-    """Course-specific skill from workspace.json `course_skill_rules` (first match wins).
-
-    Rule: {"course": "XX_101", "skill": "...", "keywords": [...], "match_digits": bool}
-    """
-    rules = _workspace_profile().get("course_skill_rules") or []
-    for rule in rules:
-        if not isinstance(rule, dict):
-            continue
-        rc = str(rule.get("course") or "").strip()
-        skill = str(rule.get("skill") or "").strip()
-        if not rc or not skill:
-            continue
-        hit = course == rc
-        if not hit and rule.get("match_digits"):
-            digits = re.sub(r"[^0-9]", "", rc)
-            hit = bool(digits) and digits in text_low
-        if not hit:
-            continue
-        kws = [str(k).lower() for k in (rule.get("keywords") or []) if str(k).strip()]
-        if kws and not any(k in text_low for k in kws):
-            continue
-        return skill
     return ""
 
 
@@ -4505,83 +3073,6 @@ def _handle_inbox_callback(
 # 3-Way Intent Router (Path A: Content/FTS5, Path B: Agent Dispatch, Path C: Status/Help)
 # ---------------------------------------------------------------------------
 
-_PATH_C_PATTERNS = re.compile(
-    r"(?i)\b("
-    r"komutlar[ıi]|komut\s+listesi|ne\s+yapabilirsin|neler\s+yapabilirsin|yard[ıi]m|"
-    r"sistem\s+durumu|[sş]u\s*an\s+ne\s+[çc]al[ıi][sş][ıi]yor|kuyrukta\s+ne\s+var|"
-    r"kota\s+durumu|son\s+oturum|kilit\s+durumu|bot\s+komut"
-    r")\b"
-)
-
-_PATH_B_PATTERNS = re.compile(
-    r"(?i)("
-    r"ajanlara\s+devret|ajana\s+devret|ajan[ıi]\s+ba[sş]lat|bu\s+istemi\s+ajan|"
-    r"kontrol\s+ettir|denetlet|incelet|kar[sş][ıi]la[sş]t[ıi]rt|d[uü]zelttir|d[uü]zelt|d[uü]zenle|"
-    r"[oö]ne\s+al|kuyru[gğ]a\s+ekle|derle|sil\b|ta[sş][ıi]\b|rollback|geri\s+al|"
-    r"\bekle(?:y(?:ip|ince|erek|in)|nsin|\b)|\b[çc][ıi]kart(?:[ıi]p|[ıi]nca|[ıi]n|\b)|"
-    r"\bkald[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|\bde[gğ]i[sş]tir(?:ip|ince|in|\b)|"
-    r"\bs[ıi]k[ıi][sş]t[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|revize\s+et|"
-    r"g[uü]ncelle|yeniden\s+yaz|haz[ıi]rla|olu[sş]tur|[uü]ret|latex\s+ile|latex'?te|latexde|[çc]evir|d[oö]n[uü][sş]t[uü]r|"
-    r"(?:pdf|word|excel|pptx|sunum|rapor|tex|latex|dosya)\s+(?:olarak|yap|halinde|[sş]eklinde|[çc][ıi]kar)|"
-    r"[çc][oö]z[uü]p\s+[^\n]{0,40}?(?:pdf|latex|tex|dosya|rapor|excel|word)"
-    r")"
-)
-
-_APPROVAL_BUTTON_CUE_RE = re.compile(
-    r"(?i)(a[sş]a[gğ][ıi]daki\s+onay\s+buton|onay\s+butonundan\s+model\s+se[çc])"
-)
-
-_STOPWORDS_TR = frozenset(
-    {
-        "ve", "veya", "ile", "bir", "bu", "şu", "o", "mi", "mı", "mu", "mü",
-        "ne", "nasıl", "neden", "var", "yok", "için", "göre", "de", "da", "ki",
-        "paketinde", "dosyasında", "notlarımda", "hakkında", "yanlış", "doğru",
-        "uygun", "nedir", "özetle", "kontrol", "et", "ettir", "misin", "mısın",
-    }
-)
-
-
-_CANCEL_PATTERNS = re.compile(
-    r"(?i)(^|\b)(iptal\s+et|i[sş]lemi\s+iptal|kuyruktan\s+[çc][ıi]kar|dosyas[ıi]n[ıi]\s+iptal|durdur|s[ıi]ra\s+almay[ıi]\s+iptal|s[ıi]radan\s+[çc][ıi]kar)(\b|$)"
-)
-
-_FILE_SEND_VERB_RE = re.compile(
-    r"(?i)(g[oö]nder|yolla|payla[sş]|indir|\bat\b|atar\s*m[ıi]s[ıi]n|verir\s*misin|getir)"
-)
-_FILE_SEND_NOUN_RE = re.compile(
-    r"(?i)(pdf|xlsm|xlsx|excel|pptx|sunum|docx|word|rapor|[çc][oö]z[uü]m|dosya|kod|script|hw\s*\d+|p\d+\.\d+|paket|[oö]dev|proje)"
-)
-_SENDABLE_EXTS = frozenset(
-    {".pdf", ".xlsm", ".xlsx", ".pptx", ".docx", ".md", ".tex", ".m", ".py", ".zip", ".png", ".jpg", ".jpeg", ".csv", ".txt"}
-)
-_EXT_HINT_PATTERNS = (
-    (re.compile(r"(?i)\bpdf"), {".pdf"}),
-    (re.compile(r"(?i)(excel|xlsm|xlsx|tablo)"), {".xlsm", ".xlsx"}),
-    (re.compile(r"(?i)(pptx|sunum|slayt)"), {".pptx"}),
-    (re.compile(r"(?i)(docx|word)"), {".docx"}),
-    (re.compile(r"(?i)(latex|\.tex\b|tex\b)"), {".tex"}),
-    (re.compile(r"(?i)(matlab|\.m\b|m\s*dosya)"), {".m"}),
-    (re.compile(r"(?i)(markdown|\.md\b)"), {".md"}),
-)
-
-
-def is_file_send_request(text: str) -> bool:
-    clean = str(text or "").strip()
-    if not clean:
-        return False
-    # Exclude explicit write/mutation/creation verbs that must go to write-approval dispatch
-    if re.search(
-        r"(?i)(derle|d[uü]zelt|d[uü]zenle|g[uü]ncelle|sil\b|olu[sş]tur|yaz\b|yaz[ıi]p|haz[ıi]rla|[çc]evir|d[oö]n[uü][sş]t[uü]r|[uü]ret|[çc][oö]z[uü]p|\bekle(?:y(?:ip|ince|erek|in)|nsin|\b)|\b[çc][ıi]kart(?:[ıi]p|[ıi]nca|[ıi]n|\b)|\bkald[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|\bde[gğ]i[sş]tir(?:ip|ince|in|\b)|\bs[ıi]k[ıi][sş]t[ıi]r(?:[ıi]p|[ıi]nca|[ıi]n|\b)|revize\s+et|\bd[ae]\s+olsun\b|pdf\s+(?:olarak|yap|[çc][ıi]kar|halinde|[sş]eklinde)|latex\s+ile|latex'?te|latexde|bu\s+sohbet|[çc][oö]zd[uü][gğ][uü]n)",
-        clean,
-    ):
-        return False
-    return bool(_FILE_SEND_VERB_RE.search(clean) and _FILE_SEND_NOUN_RE.search(clean))
-
-
-def _normalize_match_key(s: str) -> str:
-    tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
-    return re.sub(r"[^a-z0-9]", "", s.translate(tr_map).lower())
-
 
 def find_workspace_files_for_send(
     workspace_root: Union[str, Path],
@@ -4779,136 +3270,6 @@ def _handle_file_send_request(
         "text": "\n".join(lines),
         "message": "Dosya seçimi bekleniyor.",
     }
-
-
-def _detect_course_in_text(text: str, courses: Sequence[str], *, allow_bare_digits: bool = True) -> str:
-    if not text:
-        return ""
-    low = text.lower()
-    # 1) Explicit course code matches (e.g. "XX_101", "XX 101", "XX101") — pick earliest occurrence in text
-    explicit_matches: List[Tuple[int, str]] = []
-    for c in courses:
-        cl = c.lower()
-        for variant in (cl, cl.replace("_", " "), cl.replace("_", "-")):
-            pos = low.find(variant)
-            if pos != -1:
-                explicit_matches.append((pos, c))
-        # Match compact form like "xx101" with word boundary
-        compact = cl.replace("_", "")
-        m_compact = re.search(rf"(?<![a-z0-9]){re.escape(compact)}(?![0-9])", low)
-        if m_compact:
-            explicit_matches.append((m_compact.start(), c))
-    if explicit_matches:
-        explicit_matches.sort(key=lambda x: x[0])
-        return explicit_matches[0][1]
-
-    # Generic department + 3-digit code (e.g. "ABC 101")
-    m_code = re.search(r"\b(ME|ENG|EE|CS|MATH)[\s_\-]?(\d{3})\b", text, re.IGNORECASE)
-    if m_code:
-        return f"{m_code.group(1).upper()}_{m_code.group(2)}"
-
-    # 2) Bare 3-digit course numbers (e.g. "101", "101f26phase1.pdf") — only when allowed and not a physical quantity!
-    if allow_bare_digits:
-        _unit_after_re = r"(?!\s*(?:k|°c|°f|pa|kpa|mpa|gpa|bar|n|kn|mn|m|mm|cm|km|kg|g|mg|s|ms|hz|khz|mhz|w|kw|mw|j|kj|mj|v|mv|a|ma|rpm|rad|deg|%)\b)"
-        digit_matches: List[Tuple[int, str]] = []
-        for c in courses:
-            digits = re.sub(r"[^0-9]", "", c)
-            if digits and len(digits) >= 3:
-                m_dig = re.search(rf"(?<!\d){re.escape(digits)}(?!\d){_unit_after_re}", low)
-                if m_dig:
-                    digit_matches.append((m_dig.start(), c))
-        if digit_matches:
-            digit_matches.sort(key=lambda x: x[0])
-            return digit_matches[0][1]
-
-    return ""
-
-
-# System / automation scope (no course): the message is about the engine itself, not course content.
-# "sistem" is excluded when it is the engineering term (system-dynamics courses: "sistem dinamiği", "sistem modeli" ...).
-_SYSTEM_NOUN_RE = re.compile(
-    r"(?i)("
-    r"\bsistem(?!\s*(?:dinami|model|matris|denklem|yan[ıi]t|cevab|tepki|parametre|tanımlama|tanimlama|kimli|fonksiyon|transfer|blok|[çc]izge|grafi))|"
-    r"otomasyon|izleyici|watcher|\bbot(?:u|un|a|ta|tan|lar|daki)?\b|telegram|zamanlay[ıi]c[ıi]|zamanlanm[ıi][sş]\s+g[oö]rev|"
-    r"g[oö]rev\s+zamanlay|scheduler|\bpanel(?:i|e|de|den|in)?\b|dashboard|\blog(?:u|lar|da|lara)?\b|k[oö]k\s+neden|"
-    r"\bbetik|\bscript|\bskill|beceri(?:si|ler|yi)?\b|model\s+zinciri|sa[gğ]l[ıi]k\s+bek[çc]isi|\bagy\b|claude\s+code|"
-    r"son\s+\d+\s+g[oö]rev|g[oö]revler(?:i)?\s+ba[sş]ar[ıi]s[ıi]z|ba[sş]ar[ıi]s[ıi]z\s+mesaj"
-    r")"
-)
-_SYSTEM_ACTION_RE = re.compile(
-    r"(?i)("
-    r"d[uü]zelt|[çc][oö]z\b|[çc][oö]z[uü]n|[çc][oö]zs|de[gğ]i[sş]tir|geli[sş]tir|iyile[sş]tir|onar|ekle\b|ekleyin|kald[ıi]r|"
-    r"g[uü]ncelle|yeniden\s+ba[sş]lat|ayarla|belirle|incele\s+ve|analiz\s+et|"
-    r"izin\s+veriyorum|yetki\s+veriyorum|sistem\s+y[oö]netimi"
-    r")"
-)
-
-
-_TELEGRAM_DELIVERY_RE = re.compile(
-    r"(?i)\btelegram'?d[ae]n\s+(?:\S+\s+){0,3}(?:at|g[oö]nder|yolla|ilet|payla[sş]|ver)\w*|"
-    r"(?i)\btelegram'?[ae]\s+(?:\S+\s+){0,3}(?:at|g[oö]nder|yolla|ilet|payla[sş]|ver)\w*"
-)
-
-
-def is_system_scope_request(text: str) -> bool:
-    """True when the user asks to fix/change/develop the automation system itself (bot, watcher,
-    scheduler, panel, logs ...) rather than course content. Course numbers inside such a message
-    (e.g. "310 projesini bitirip 414'e geçiyor") describe the subject, not the target course."""
-    clean = str(text or "").strip()
-    if not clean:
-        return False
-    # Delivery phrases like "telegramdan at pdfi" / "telegrama gönder" specify the delivery channel,
-    # not a request to modify the Telegram bot itself.
-    cleaned_for_scope = _TELEGRAM_DELIVERY_RE.sub(" ", clean)
-    return bool(_SYSTEM_NOUN_RE.search(cleaned_for_scope) and _SYSTEM_ACTION_RE.search(cleaned_for_scope))
-
-
-def _dev_session_kind(text: str) -> str:
-    return "bakim" if re.search(
-        r"(?i)(hata|ba[sş]ar[ıi]s[ıi]z|k[oö]k\s+neden|d[uü]zelt|onar|[çc][oö]k|[çc]al[ıi][sş]m[ıi]yor|tak[ıi]l)", str(text or "")
-    ) else "gelistir"
-
-
-def classify_intent(text: str, courses: Sequence[str] = ()) -> str:
-    """Classify free-text message into `cancel_action`, Path A (`content_query`), Path B (`agent_dispatch`), or Path C (`system_status_help`)."""
-    clean = str(text or "").strip()
-    if not clean:
-        return "system_status_help"
-    if _CANCEL_PATTERNS.search(clean):
-        return "cancel_action"
-    # Automation-system work (bot / watcher / scheduler / panel) -> dev session, never a course job
-    if is_system_scope_request(clean):
-        return "system_task"
-    # Explicit system / command help queries -> Path C
-    if _PATH_C_PATTERNS.search(clean) and not _PATH_B_PATTERNS.search(clean):
-        return "system_status_help"
-    # Action / delegation / mutation requests -> Path B (requires inline approval)
-    if _PATH_B_PATTERNS.search(clean):
-        return "agent_dispatch"
-    # Course/content/exam/homework/formula questions -> Path A (FTS5 + file read)
-    detected_course = _detect_course_in_text(clean, courses)
-    content_hints = re.search(
-        r"(?i)(paket|[oö]rnek|syllabus|notlar|form[uü]l|teorem|[çc][oö]z[uü]m|[oö]dev|soru|b[oö]l[uü]m|konu|mt1|mt2|final|midterm|vize|lecture|lect|chapter|yerine\s+koyma|termodinamik|matris|lu\s+ayr)",
-        clean,
-    )
-    if detected_course or content_hints:
-        return "content_query"
-    # Default to Path A if it looks like a technical question (>3 words), else Path C
-    if len(clean.split()) >= 4 and "?" in clean:
-        return "content_query"
-    return "system_status_help"
-
-
-def _extract_search_keywords(text: str) -> List[str]:
-    tokens = re.findall(r"[A-Za-z0-9çğıöşüÇĞİÖŞÜ._\-]{2,}", text)
-    out: List[str] = []
-    for tok in tokens:
-        tl = tok.lower()
-        if tl in _STOPWORDS_TR:
-            continue
-        if tl not in [x.lower() for x in out]:
-            out.append(tok)
-    return out[:8]
 
 
 def _local_search_workspace_files(
@@ -5308,591 +3669,6 @@ def _build_agent_dispatch_card(
     }
 
 
-def _resolve_agy_executable(agy_exe_cfg: str = "auto") -> Optional[str]:
-    cand = str(agy_exe_cfg or "auto").strip()
-    if cand and cand.lower() != "auto":
-        p = Path(os.path.expandvars(cand))
-        return str(p) if p.is_file() else None
-    found = shutil.which("agy") or shutil.which("agy.exe")
-    if found:
-        return found
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        local_cand = Path(local_app) / "agy" / "bin" / "agy.exe"
-        if local_cand.is_file():
-            return str(local_cand)
-    return None
-
-
-def _parse_model_spec(model_spec: str) -> Tuple[str, str, str]:
-    raw = str(model_spec or "").strip()
-    m_claude = re.match(r"^claude:([^:]+)(?::([^:]+))?$", raw, re.IGNORECASE)
-    if m_claude:
-        return "claude", m_claude.group(1).strip(), (m_claude.group(2) or "").strip()
-    m_agy = re.match(r"^agy:(.+)$", raw, re.IGNORECASE)
-    if m_agy:
-        return "agy", m_agy.group(1).strip(), ""
-    return "agy", raw, ""
-
-
-def _resolve_claude_executable(claude_exe_cfg: str = "auto") -> Optional[str]:
-    cand = str(claude_exe_cfg or "auto").strip()
-    if cand and cand.lower() != "auto":
-        p = Path(os.path.expandvars(cand))
-        return str(p) if p.is_file() else None
-    found = shutil.which("claude") or shutil.which("claude.exe")
-    if found:
-        return found
-    user_prof = os.environ.get("USERPROFILE", "").strip()
-    if user_prof:
-        local_bin = Path(user_prof) / ".local" / "bin" / "claude.exe"
-        if local_bin.is_file():
-            return str(local_bin)
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        local_cand = Path(local_app) / "Programs" / "claude" / "claude.exe"
-        if local_cand.is_file():
-            return str(local_cand)
-    return None
-
-
-def _parse_agy_json_output(raw_stdout: str) -> Tuple[Optional[str], Optional[str]]:
-    text = (raw_stdout or "").strip()
-    if not text:
-        return None, None
-    for line in reversed(text.splitlines()):
-        s = line.strip()
-        if not s.startswith("{"):
-            continue
-        try:
-            obj = json.loads(s)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            cid = obj.get("conversation_id") or obj.get("session_id")
-            if obj.get("is_error") is True:
-                return None, (str(cid).strip() if cid is not None else None)
-            resp = obj.get("response")
-            if resp is None:
-                resp = obj.get("result")
-            return (
-                str(resp).strip() if resp is not None else None,
-                str(cid).strip() if cid is not None else None,
-            )
-    return text, None
-
-
-_BACKUP_LOCK = threading.Lock()
-
-
-def _backup_settings() -> Tuple[Dict[str, Any], Optional[Path]]:
-    """`models.claude_backup` settings and the state dir (for the backup ledger)."""
-    bk, state, _ws = _backup_settings_ws()
-    return bk, state
-
-
-def _backup_settings_ws() -> Tuple[Dict[str, Any], Optional[Path], Optional[Path]]:
-    cfg_path = resolve_config_path(None)
-    cfg = load_yaml_file(cfg_path) if cfg_path else {}
-    models_cfg = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
-    bk = models_cfg.get("claude_backup") if isinstance(models_cfg.get("claude_backup"), dict) else {}
-    ws = str(cfg.get("workspace_root") or os.environ.get("AKE_WORKSPACE_ROOT") or "").strip()
-    ws_p = Path(ws) if ws else None
-    state = ws_p / ".agent" / "scripts" if ws_p else None
-    return bk, (state if state is not None and state.is_dir() else None), (ws_p if ws_p is not None and ws_p.is_dir() else None)
-
-
-_PROJECT_OPEN_PHASE_STATES = ("bekliyor", "aktif", "devam_ediyor", "yarida_kaldi", "yarim")
-
-
-def _pending_project_work(workspace_root: Optional[Path]) -> List[str]:
-    """Projects that may still need Claude Code: an interrupted phase (`kaldigi_yer.aktif`) or an
-    open phase in a project the scheduler may start. Empty list = no project demand."""
-    if workspace_root is None:
-        return ["calisma_alani_bilinmiyor"]  # unknown -> stay strict
-    out: List[str] = []
-    for pf in sorted(workspace_root.glob("*/04_Proje/proje_kisitlari.json")):
-        data = _read_json_safe(pf, None)
-        if not isinstance(data, dict):
-            continue
-        course = pf.parent.parent.name
-        kal = data.get("kaldigi_yer") if isinstance(data.get("kaldigi_yer"), dict) else {}
-        if kal.get("aktif"):
-            out.append(f"{course}:faz{kal.get('faz_no')}_yarida")
-            continue
-        kis = data.get("kisitlar") if isinstance(data.get("kisitlar"), dict) else {}
-        if not kis.get("otomatik_tetikleme_uygun", False):
-            continue
-        for f in data.get("fazlar") or []:
-            if isinstance(f, dict) and str(f.get("durum") or "").strip().lower() in _PROJECT_OPEN_PHASE_STATES:
-                out.append(f"{course}:faz{f.get('faz_no')}")
-                break
-    return out
-
-
-def _active_exam_mode(bk: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, str]:
-    """`claude_backup.sinav_modu: {ders, bitis}` while `bitis` is in the future, else {}."""
-    sm = bk.get("sinav_modu") if isinstance(bk.get("sinav_modu"), dict) else {}
-    course = str(sm.get("ders") or "").strip()
-    end_raw = str(sm.get("bitis") or "").strip()
-    if not course or not end_raw:
-        return {}
-    try:
-        end_dt = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
-        if end_dt.tzinfo is None:
-            end_dt = end_dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
-    except ValueError:
-        return {}
-    cur = now or datetime.now().astimezone()
-    if cur >= end_dt:
-        return {}
-    return {"ders": course, "bitis": end_dt.isoformat()}
-
-
-def _backup_limits(bk: Dict[str, Any], st: Dict[str, Any], course: str, workspace_root: Optional[Path]) -> Dict[str, Any]:
-    """Dynamic floors/caps. Strict (base keys) while projects may need Claude Code; `relaxed`
-    when no project work is pending or the job belongs to the active exam course. The weekly
-    floor shrinks with the time left to the weekly reset (unused weekly quota is lost)."""
-    pending = _pending_project_work(workspace_root)
-    exam = _active_exam_mode(bk)
-    exam_job = bool(exam and course and course.upper() == exam["ders"].upper())
-    rel = bk.get("relaxed") if isinstance(bk.get("relaxed"), dict) else {}
-    relaxed = bool(rel) and (not pending or exam_job)
-    src = rel if relaxed else bk
-    lim = {
-        "min_s": _backup_num(src, "min_session_remaining_pct", 10 if relaxed else 40),
-        "min_w": _backup_num(src, "min_weekly_remaining_pct", 10 if relaxed else 30),
-        "max_s": _backup_num(src, "max_session_pct", 60 if relaxed else 15),
-        "max_w": _backup_num(src, "max_week_pct", 40 if relaxed else 10),
-        "mode": ("sinav:" + exam["ders"]) if (relaxed and exam_job) else ("esnek" if relaxed else "proje_korumasi"),
-        "pending": pending,
-    }
-    if bk.get("weekly_floor_decay", True):
-        reset_iso = st.get("weekly_reset_iso")
-        try:
-            rdt = datetime.fromisoformat(str(reset_iso)) if reset_iso else None
-            if rdt is not None:
-                hours_left = (rdt - datetime.now().astimezone()).total_seconds() / 3600.0
-                lim["min_w"] = round(lim["min_w"] * max(0.0, min(1.0, hours_left / 168.0)), 1)
-        except ValueError:
-            pass
-    return lim
-
-
-def _backup_num(bk: Dict[str, Any], key: str, default: float) -> float:
-    try:
-        return float(bk.get(key, default))
-    except (TypeError, ValueError):
-        return default
-
-
-def _claude_backup_gate(claude_exe_cfg: str, course: str = "") -> Tuple[bool, str, Dict[str, Any]]:
-    """Decide whether a `claude:` model may run as a BACKUP for an agy chain.
-
-    Claude quota belongs to projects first, so a backup runs only when both real `/usage`
-    windows have room (5-hour and weekly) and the backup's own booked share in each window
-    is under its cap. Returns (allowed, reason, context-for-booking).
-    """
-    bk, state_dir, ws_root = _backup_settings_ws()
-    if bk.get("enabled") is False:
-        return False, "claude yedegi kapali", {}
-    st = fetch_claude_usage_status(claude_exe_cfg, state_dir=state_dir, timeout=20)
-    s_rem, w_rem = st.get("session_remaining_pct"), st.get("weekly_remaining_pct")
-    if s_rem is None or w_rem is None:
-        return False, "claude kotasi okunamadi", {}
-    lim = _backup_limits(bk, st, course, ws_root)
-    min_s, min_w, mode = lim["min_s"], lim["min_w"], lim["mode"]
-    why_mode = f"mod={mode}" + (f", bekleyen proje: {','.join(lim['pending'])}" if lim["pending"] else "")
-    if s_rem < min_s:
-        return False, f"5 saatlik kalan %{s_rem} < %{min_s:g} ({why_mode})", {}
-    if w_rem < min_w:
-        return False, f"haftalik kalan %{w_rem} < %{min_w:g} ({why_mode})", {}
-    ledger_p = state_dir / "claude-yedek-kota.json" if state_dir else None
-    led = _read_json_safe(ledger_p, {}) if ledger_p else {}
-    if not isinstance(led, dict):
-        led = {}
-    s_key, w_key = str(st.get("session_reset") or ""), str(st.get("weekly_reset") or "")
-    s_used = float(led.get("session_used", 0)) if led.get("session_reset") == s_key else 0.0
-    w_used = float(led.get("week_used", 0)) if led.get("week_reset") == w_key else 0.0
-    max_s, max_w = lim["max_s"], lim["max_w"]
-    if s_used >= max_s:
-        return False, f"yedek 5 saatlik payi doldu (%{s_used:g}/%{max_s:g})", {}
-    if w_used >= max_w:
-        return False, f"yedek haftalik payi doldu (%{w_used:g}/%{max_w:g})", {}
-    ctx = {
-        "ledger": ledger_p, "s_key": s_key, "w_key": w_key, "s_used": s_used, "w_used": w_used,
-        "s_before": st.get("session_used_pct"), "w_before": st.get("weekly_used_pct"),
-        # Other Claude jobs would pollute the before/after delta: then only the gates apply.
-        "bookable": (_count_claude_jobs() or 0) == 0,
-    }
-    return True, f"{why_mode}; 5s kalan %{s_rem} (sinir %{min_s:g}), haftalik kalan %{w_rem} (sinir %{min_w:g}), yedek payi 5s %{s_used:g}/%{max_s:g}, hafta %{w_used:g}/%{max_w:g}", ctx
-
-
-def _claude_backup_book(claude_exe_cfg: str, ctx: Dict[str, Any]) -> None:
-    ledger_p = ctx.get("ledger")
-    if not ledger_p or not ctx.get("bookable"):
-        return
-    _, state_dir = _backup_settings()
-    st = fetch_claude_usage_status(claude_exe_cfg, state_dir=state_dir, timeout=20)
-    s_after, w_after = st.get("session_used_pct"), st.get("weekly_used_pct")
-    ds = max(0, (s_after or 0) - (ctx.get("s_before") or 0)) if s_after is not None else 0
-    dw = max(0, (w_after or 0) - (ctx.get("w_before") or 0)) if w_after is not None else 0
-    with _BACKUP_LOCK:
-        led = {
-            "session_reset": ctx["s_key"], "session_used": ctx["s_used"] + ds,
-            "week_reset": ctx["w_key"], "week_used": ctx["w_used"] + dw,
-            "updated": datetime.now().astimezone().isoformat(),
-        }
-        try:
-            Path(ledger_p).write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError:
-            pass
-
-
-def _kill_process_tree(pid: int) -> None:
-    try:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(pid)],
-                capture_output=True, timeout=20,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        else:
-            os.kill(pid, 9)
-    except Exception as exc:  # pragma: no cover - best effort
-        logger.warning("kill_process_tree(%s) failed: %s", pid, exc)
-
-
-# --- User stop of a running model job (TG-028) ---
-# A stopped job must not be retried with the next model in the chain or as a fresh conversation.
-_CHAIN_CANCEL_AT: float = 0.0
-# Exit codes of a hard kill on Windows: Stop-Process / TerminateProcess(-1), Ctrl+C / console close.
-_KILL_EXIT_CODES = {-1, 4294967295, 3221225786, -9, 137}
-
-
-def _bot_child_model_pids() -> List[int]:
-    """agy.exe / claude.exe processes started by this bot process (its model jobs)."""
-    if os.name != "nt":
-        return []
-    ps = (
-        f"@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={os.getpid()}\" | "
-        "Where-Object { $_.Name -match '^(agy|claude)\\.exe$' } | ForEach-Object { $_.ProcessId }) -join ','"
-    )
-    try:
-        out = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", ps],
-            capture_output=True, text=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout
-    except Exception:
-        return []
-    return [int(x) for x in re.findall(r"\d+", out or "")]
-
-
-def request_chain_cancel() -> List[int]:
-    """Mark running chains as cancelled and kill this bot's model processes. Returns killed PIDs."""
-    global _CHAIN_CANCEL_AT
-    _CHAIN_CANCEL_AT = time.time()
-    pids = _bot_child_model_pids()
-    for pid in pids:
-        _kill_process_tree(pid)
-    return pids
-
-
-def _attempt_was_cancelled(attempt_started: float, rc: int, stdout: str, stderr: str) -> bool:
-    if _CHAIN_CANCEL_AT >= attempt_started:
-        return True
-    return rc in _KILL_EXIT_CODES and not (stdout or "").strip() and not (stderr or "").strip()
-
-
-def _run_watched_process(
-    args: List[str],
-    run_kwargs: Dict[str, Any],
-    *,
-    hard_timeout: int,
-    watchdog: Callable[[float], Optional[str]],
-    first_check_sec: int,
-    interval_sec: int,
-) -> Tuple[int, str, str, bool, str]:
-    """Run a long agent job under a progress watchdog instead of a fixed timeout.
-
-    The watchdog is called at `first_check_sec` and then every `interval_sec`; it returns None to
-    let the job continue or a short reason to stop it. `hard_timeout` is an absolute ceiling.
-    Returns (rc, stdout, stderr, stopped, stop_reason).
-    """
-    popen_kwargs = {k: v for k, v in run_kwargs.items() if k not in ("capture_output", "timeout")}
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs)
-    started = time.time()
-    next_check = float(max(5, first_check_sec))
-    stop_reason = ""
-    while True:
-        elapsed = time.time() - started
-        wait = max(1.0, min(next_check, float(hard_timeout)) - elapsed)
-        try:
-            out, err = proc.communicate(timeout=wait)
-            return proc.returncode, out or "", err or "", False, ""
-        except subprocess.TimeoutExpired:
-            pass
-        elapsed = time.time() - started
-        if elapsed >= hard_timeout:
-            stop_reason = f"mutlak ust sinir ({int(hard_timeout // 60)} dk)"
-            break
-        if elapsed >= next_check:
-            try:
-                verdict = watchdog(elapsed)
-            except Exception as exc:
-                logger.warning("Agent watchdog error (job continues): %s", exc)
-                verdict = None
-            if verdict:
-                stop_reason = str(verdict)
-                break
-            next_check = elapsed + max(5, interval_sec)
-    _kill_process_tree(proc.pid)
-    try:
-        out, err = proc.communicate(timeout=30)
-    except Exception:
-        out, err = "", ""
-    return 1, out or "", f"{err or ''}\n[watchdog] {stop_reason}".strip(), True, stop_reason
-
-
-def _model_label(model_id: str) -> str:
-    return _CHAT_MODEL_LABEL_BY_ID.get(str(model_id or ""), str(model_id or "?"))
-
-
-def _model_fallback_note(requested: str, run_res: Dict[str, Any]) -> str:
-    """One-line warning when the selected model did not answer, so a fallback is never silent."""
-    if not run_res or not run_res.get("ok"):
-        return ""
-    used = str(run_res.get("model") or "")
-    if not requested or not used or used == requested:
-        return ""
-    reason = ""
-    for sk in run_res.get("skipped_models") or []:
-        if isinstance(sk, dict) and sk.get("model") == requested:
-            reason = str(sk.get("reason") or "")
-            break
-    if not reason:
-        reason = "yanıt vermedi"
-    hint = ""
-    if _parse_model_spec(requested)[0] != "claude" and requested.lower().startswith("claude-") and "kota" in reason:
-        hint = " agy'nin Claude kotası dolu olabilir; /model → 🟣 (Claude Code) seçeneğini deneyebilirsiniz."
-    return f"⚠️ Seçili model {_model_label(requested)} kullanılamadı ({reason}) → {_model_label(used)} ile yanıtlandı.{hint}"
-
-
-def _with_model_fallback_note(res: Dict[str, Any], requested: str) -> Dict[str, Any]:
-    """Append the fallback note to a dev-session result (run_dev_turn exposes skipped_models)."""
-    if not isinstance(res, dict):
-        return res
-    note = _model_fallback_note(requested, {"ok": res.get("ok"), "model": res.get("model"), "skipped_models": res.get("skipped_models")})
-    if note and res.get("text"):
-        res["text"] = f"{res['text']}\n\n{note}"
-        res["model_fallback_note"] = note
-    return res
-
-
-def _run_light_model_chain(
-    *,
-    prompt: str,
-    models: Sequence[str],
-    conversation_id: Optional[str] = None,
-    agy_exe_cfg: str = "auto",
-    claude_exe_cfg: str = "auto",
-    runner: Optional[Callable[[List[str]], Tuple[int, str, str]]] = None,
-    timeout: int = 120,
-    cwd: Optional[Union[str, Path]] = None,
-    allow_tools: bool = False,
-    stop_on_timeout: bool = False,
-    watchdog: Optional[Callable[[float], Optional[str]]] = None,
-    watch_first_sec: int = 900,
-    watch_interval_sec: int = 600,
-) -> Dict[str, Any]:
-    """Run a model chain. With `watchdog` (Claude jobs only), `timeout` is the absolute ceiling and
-    the watchdog decides at each check whether the job keeps running."""
-    agy_exe_path = "agy" if runner is not None else _resolve_agy_executable(agy_exe_cfg)
-    claude_exe_path = "claude" if runner is not None else _resolve_claude_executable(claude_exe_cfg)
-    if agy_exe_path is None and claude_exe_path is None:
-        return {
-            "ok": False,
-            "executed": False,
-            "timed_out": False,
-            "reason": "agy_not_found",
-            "model": models[0] if models else DEFAULT_LIGHT_PRIMARY,
-            "response": None,
-            "conversation_id": conversation_id,
-        }
-
-    last_cid: Optional[str] = conversation_id
-    last_err: str = ""
-    last_is_rate_limit: bool = False
-    skipped: List[Dict[str, str]] = []
-    for model_name in models:
-        provider, cli_model, effort = _parse_model_spec(model_name)
-        exe_path = claude_exe_path if provider == "claude" else agy_exe_path
-        if exe_path is None:
-            skipped.append({"model": model_name, "reason": "CLI bulunamadı"})
-            continue
-        backup_ctx: Optional[Dict[str, Any]] = None
-        if provider == "claude" and runner is None and models and _parse_model_spec(models[0])[0] != "claude":
-            allowed, why, backup_ctx = _claude_backup_gate(claude_exe_cfg)
-            logger.info("Claude backup %s for %s: %s", "ALLOWED" if allowed else "BLOCKED", model_name, why)
-            if not allowed:
-                last_err = f"Claude yedegi kullanilmadi: {why}"
-                skipped.append({"model": model_name, "reason": "Claude yedeği engellendi"})
-                continue
-        attempt_started = time.time()
-        grace = min(20, max(10, timeout // 30)) if allow_tools else 0
-        if provider == "claude":
-            args = [
-                exe_path,
-                "-p",
-                prompt,
-                "--model",
-                cli_model,
-                "--output-format",
-                "json",
-            ]
-            if effort:
-                args.extend(["--effort", effort])
-            if allow_tools:
-                args.append("--dangerously-skip-permissions")
-            if conversation_id:
-                args.extend(["--resume", conversation_id])
-        else:
-            args = [
-                exe_path,
-                "-p",
-                prompt,
-                "--model",
-                cli_model,
-                "--output-format",
-                "json",
-            ]
-            if allow_tools:
-                args.extend(["--dangerously-skip-permissions", "--print-timeout", f"{max(30, timeout - grace)}s"])
-            if conversation_id:
-                args.extend(["--conversation", conversation_id])
-
-        timed_out_exc = False
-        stop_reason = ""
-        if runner is not None:
-            rc, stdout, stderr = runner(args)
-        else:
-            kwargs: Dict[str, Any] = {
-                "capture_output": True,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "timeout": timeout,
-            }
-            if provider == "claude":
-                kwargs["stdin"] = subprocess.DEVNULL
-            if cwd and Path(str(cwd)).is_dir():
-                kwargs["cwd"] = str(Path(str(cwd)).resolve())
-            if os.name == "nt":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            try:
-                if watchdog is not None and provider == "claude":
-                    rc, stdout, stderr, timed_out_exc, stop_reason = _run_watched_process(
-                        args,
-                        kwargs,
-                        hard_timeout=timeout,
-                        watchdog=watchdog,
-                        first_check_sec=watch_first_sec,
-                        interval_sec=watch_interval_sec,
-                    )
-                else:
-                    proc = subprocess.run(args, **kwargs)
-                    rc, stdout, stderr = proc.returncode, proc.stdout or "", proc.stderr or ""
-            except subprocess.TimeoutExpired as exc:
-                timed_out_exc = True
-                rc, stdout, stderr = 1, "", str(exc)
-            except OSError as exc:
-                rc, stdout, stderr = 1, "", str(exc)
-
-        if backup_ctx:
-            _claude_backup_book(claude_exe_cfg, backup_ctx)
-        parsed_resp, parsed_cid = _parse_agy_json_output(stdout)
-        if rc == 0 and parsed_resp:
-            return {
-                "ok": True,
-                "executed": True,
-                "timed_out": False,
-                "backup": bool(backup_ctx is not None),
-                "provider": provider,
-                "model": model_name,
-                "response": parsed_resp,
-                "conversation_id": parsed_cid or conversation_id,
-                "stderr": stderr.strip(),
-                "skipped_models": skipped,
-            }
-
-        if runner is None and _attempt_was_cancelled(attempt_started, rc, stdout, stderr):
-            logger.info("Model job %s stopped by user (rc=%s); chain not continued.", model_name, rc)
-            return {
-                "ok": False,
-                "executed": True,
-                "timed_out": False,
-                "cancelled": True,
-                "is_rate_limit": False,
-                "reason": "cancelled",
-                "model": model_name,
-                "response": None,
-                "conversation_id": parsed_cid or conversation_id,
-                "stderr": "",
-                "skipped_models": skipped,
-            }
-
-        attempt_elapsed = time.time() - attempt_started
-        combined_err = f"{stderr}\n{stdout}"
-        if parsed_cid:
-            last_cid = parsed_cid
-        if combined_err.strip():
-            last_err = combined_err.strip()[:600]
-        is_quota_err = bool(
-            re.search(
-                r"(?i)(quota|429|rate[\s_-]*limit|usage[\s_-]*limit|hit\s+your\s+limit|limit\s+reached|resource_exhausted|overloaded|model\s+not\s+found|unavailable)",
-                combined_err,
-            )
-        )
-        if is_quota_err:
-            last_is_rate_limit = True
-        hit_timeout = timed_out_exc or (
-            allow_tools
-            and attempt_elapsed >= max(45, timeout - grace - 15)
-            and not is_quota_err
-        )
-        skipped.append({
-            "model": model_name,
-            "reason": "kota/limit dolu" if is_quota_err else ("zaman aşımı" if hit_timeout else f"hata (çıkış kodu {rc})"),
-        })
-        if stop_on_timeout and hit_timeout:
-            return {
-                "ok": False,
-                "executed": True,
-                "timed_out": True,
-                "is_rate_limit": False,
-                "reason": "watchdog" if stop_reason else "timeout",
-                "watchdog_reason": stop_reason,
-                "model": model_name,
-                "response": None,
-                "conversation_id": last_cid,
-                "stderr": last_err,
-            }
-
-    return {
-        "ok": False,
-        "executed": True,
-        "timed_out": False,
-        "is_rate_limit": last_is_rate_limit,
-        "reason": "rate_limit" if last_is_rate_limit else "model_chain_failed",
-        "model": models[0] if models else DEFAULT_LIGHT_PRIMARY,
-        "response": None,
-        "conversation_id": last_cid,
-        "stderr": last_err,
-        "skipped_models": skipped,
-    }
-
-
 def _collect_health_snapshot(
     dashboard_url: Optional[str],
     state_dir: Optional[Union[str, Path]],
@@ -5942,23 +3718,6 @@ def _lookup_session_metadata(
         if isinstance(entry, dict) and str(entry.get("ConversationId") or "").strip() == conv_id:
             return dict(entry)
     return {}
-
-
-def _short_model_badge(model_name: str) -> str:
-    low = str(model_name or "").strip().lower()
-    if not low:
-        return "—"
-    if "neon" in low:
-        return "Neon"
-    if "helium" in low or "hydrogen" in low:
-        return "Helium"
-    if "opus" in low:
-        return "Opus"
-    if "sonnet" in low:
-        return "Sonnet"
-    if "gemini" in low:
-        return "Gemini"
-    return str(model_name).strip()[:12]
 
 
 def _clean_one_line(text: str, limit: int) -> str:
