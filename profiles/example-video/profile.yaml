@@ -1,0 +1,57 @@
+name: example-video
+title: Video Üretimi
+
+instructions: |
+  Türkçe yaz. Kaynakta olmayan sayı, alıntı veya olay uydurma; emin değilsen [DOĞRULA] diye işaretle.
+  İzleyici, süre ve üslup fikir notunda yazıyorsa ona uy; yazmıyorsa 60-90 saniyelik, sade dilli video varsay.
+
+job_types:
+  - id: video
+    title: Fikirden videoya
+    watch: 00_Gelen/Fikirler
+    extensions: [.md, .txt]
+    output: Videolar/{date}_{job}
+    publish: [video.mp4, altyazi.srt, yayin.md, senaryo.md]
+    stages:
+      - id: senaryo
+        title: Senaryo
+        model: strong
+        skill: senaryo
+        outputs: [senaryo.md, seslendirme.txt]
+        approval: true
+
+      - id: cekim-listesi
+        title: Çekim listesi
+        model: standard
+        prompt: |
+          Onaylanan senaryo.md için cekim_listesi.md yaz. Her sahne bir satır olsun:
+          sahne numarası, ekranda ne görünecek, çekim mi stok görüntü mü ekran kaydı mı, yaklaşık saniye,
+          önerilen dosya adı (01_..., 02_...). Tek kişinin telefonla çekebileceği planlar öner.
+        outputs: [cekim_listesi.md]
+
+      - id: malzeme
+        title: Ses ve görüntüleri ekle
+        type: manual
+        prompt: |
+          cekim_listesi.md dosyasına göre görüntüleri, seslendirme.txt dosyasına göre ses kaydını hazırla.
+          İş klasöründe:
+            klipler/  → görüntüler, sıraya göre adlandırılmış (01_giris.mp4, 02_...). Fotoğraf da olur.
+            ses/      → tek bir ses kaydı (wav, mp3 veya m4a)
+        outputs: ["klipler/*", "ses/*"]
+
+      - id: kurgu
+        title: Kaba kurgu ve altyazı
+        type: command
+        requires: [ffmpeg, ffprobe]
+        command: ["{python}", "{profile}/tools/kurgu.py", "{work}"]
+        outputs: [video.mp4, altyazi.srt]
+        timeout_min: 60
+        approval: true
+
+      - id: yayin
+        title: Yayın metinleri
+        model: light
+        prompt: |
+          senaryo.md içeriğine göre yayin.md yaz: 3 başlık seçeneği (en çok 60 karakter), açıklama metni,
+          5-10 etiket ve kapak görseli için bir fikir. Videoda olmayan bir şeyi vaat etme.
+        outputs: [yayin.md]

@@ -1,71 +1,45 @@
-# Autonomous Knowledge Engine (AKE) - Example Configuration
-# Copy this file to `config.yaml` and customize paths, models, and scheduling.
+# Çalışma alanı ayarları. `python ake.py init` bunu config.yaml olarak kopyalar.
 
-workspace_root: "./workspace"
-profile: "example-academic"
-state_dir: ".agent/scripts"
-md_cache_dir: ".agent/md-cache"
+workspace_root: "."            # config.yaml'ın bulunduğu klasöre göre
+profile: "example-video"       # profiles/<ad>/profile.yaml
 
-paths:
-  agy_exe: "auto"
-  markitdown_exe: "auto"
-  pdflatex_exe: "auto"
-  sevenzip_exe: "auto"
-  matlab_exe: "auto"
+scan_interval_sec: 30          # klasörlere kaç saniyede bir bakılsın
+stability_sec: 4               # dosya bu süre boyunca değişmezse "inmesi bitti" sayılır
 
-dashboard:
+# false iken model yalnız iş klasöründe dosya düzenler, komut çalıştıramaz.
+# Bir profil aşaması "permissions: full" istiyorsa ve profile güveniyorsan true yap.
+allow_full_permissions: false
+
+panel:
   host: "127.0.0.1"
-  port: 8765
-  title: "Autonomous Knowledge Engine"
+  port: 8770
 
-scheduler:
-  task_prefix: "AKE_"
-  window_minutes: 45
-  sync_stability_seconds: 4
-  sleep_window_start_min: 50
-  sleep_window_end_min: 180
-  wake_window_start_min: 535
-  wake_window_end_min: 550
-  lock_ttl_minutes: 120
-
+# Aşamalar model adı değil zincir adı kullanır. Zincirde soldan sağa denenir:
+# ilk model kotaya takılır veya hata verirse sıradakine geçilir.
+#   claude:<opus|sonnet|haiku>[:<effort>]   Claude Code (claude)
+#   agy:<model>                             agy
+#   <ad>:<model>                            aşağıda providers altında tanımladığın araç
 models:
-  homework_primary: "gemini-4-neon-high"
-  homework_fallbacks:
-    - "claude:opus:medium"
-    - "claude:sonnet:high"
-  project_primary: "gemini-4-carbon-high"
-  project_fallbacks:
-    - "claude:opus:high"
-    - "claude:sonnet:high"
-  audit_primary: "gemini-4-neon-medium"
-  audit_fallbacks:
-    - "claude:sonnet:high"
-    - "claude:opus:medium"
-  report_audit_primary: "gemini-4-carbon-high"
-  report_audit_fallbacks:
-    - "claude:opus:high"
-    - "claude:sonnet:high"
-  standard_primary: "gemini-helium-medium"
-  standard_fallbacks:
-    - "claude:sonnet:medium"
-  light_primary: "gemini-helium-low"
-  light_fallbacks:
-    - "claude:sonnet:low"
-    - "claude:sonnet:medium"
+  chains:
+    strong: ["claude:opus:medium", "claude:sonnet:high"]
+    standard: ["claude:sonnet:medium", "claude:haiku"]
+    light: ["claude:haiku"]
+  providers: {}
+  # Örnek: görevi stdin'den okuyup çalıştığı klasöre dosya yazan herhangi bir araç
+  # providers:
+  #   benim-aracim:
+  #     command: ["benim-aracim", "--model", "{model}"]     # {prompt_file} de kullanılabilir
+
+quota:
+  pause_minutes: 20                        # kota hatasından sonra o sağlayıcı ne kadar beklesin
+  claude_min_session_remaining_pct: 0      # 0 = kapalı. Örn. 30: 5 saatlik kotanın %30'u sana kalsın
+  claude_min_weekly_remaining_pct: 0
 
 telegram:
-  enabled: false
-  poll_interval_sec: 2
-  stale_command_minutes: 15
+  enabled: false               # true ise .env içindeki bot ile telefondan kontrol
+  stale_minutes: 15            # bundan eski /duraklat ve /devam komutları uygulanmaz
 
 notifications:
-  enabled: false
-  provider: "telegram"
-  quiet_hours_start: "01:00"
-  quiet_hours_end: "08:00"
-
-security:
-  require_approval_for_deliverables: false
-  max_archive_uncompressed_mb: 500
-  max_archive_files: 200
-  enable_workspace_git: true
+  providers: []                # telegram, discord, ntfy
+  quiet_start: "23:00"         # bu saatlerde bildirim sessiz gider
+  quiet_end: "08:00"

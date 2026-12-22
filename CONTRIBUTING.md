@@ -16,7 +16,7 @@ Never commit:
 
 Every commit is checked automatically via `.githooks/pre-commit`, which runs `scripts/privacy-scan.py`.
 
-Enable the hook locally (also done automatically by `scripts/setup.ps1`):
+Enable the hook locally (once per clone):
 
 ```sh
 git config core.hooksPath .githooks
@@ -31,12 +31,13 @@ python scripts/privacy-scan.py --all
 
 ## 2. Repository Boundaries
 
-- `core/` — Profile-agnostic orchestration, skills core, dashboard, and integrations. Do not hardcode course names or local paths here.
-- `profiles/` — Reusable domain/institution rule packs (`profiles/example-academic/`). Keep personal overrides in `profiles/local-custom/` (git-ignored).
-- `scripts/` — Setup wizard (`setup.ps1`) and repository tooling (`privacy-scan.py`).
+- `core/ake/` — The domain-neutral engine. It must not know about courses, videos or any other domain; if a feature needs domain words, it belongs in a profile.
+- `profiles/` — One folder per domain (`profile.yaml`, `skills/`, `tools/`), see `docs/PROFIL_REHBERI.md`. Keep personal profiles in `profiles/local-custom/` (git-ignored) or in your workspace.
+- `profiles/example-academic/suite/` — The earlier academic-only system, kept whole for reference. The core does not import it.
+- `scripts/` — Repository tooling (`privacy-scan.py`).
 
 ## 3. Code & Documentation Standards
 
 - **Python**: Target Python 3.9+, keep functions small and single-purpose, and add concise docstrings for modules and public functions.
 - **PowerShell**: Maintain Windows PowerShell 5.1 compatibility (avoid PowerShell 7-only operators such as `??` or ternary `?:`).
-- **Verification**: Verify syntax (`python -m py_compile ...`), run `python scripts/privacy-scan.py --self-test`, and run `python scripts/privacy-scan.py --all` before submitting changes.
+- **Verification**: Run `python -m unittest discover -s core/tests`, `python scripts/privacy-scan.py --self-test`, and run `python scripts/privacy-scan.py --all` before submitting changes.

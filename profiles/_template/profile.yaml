@@ -1,0 +1,28 @@
+# Yeni bir alan için başlangıç. Bu klasörü profiles/<alan-adi> olarak kopyala ve doldur.
+# Tüm alanların açıklaması: docs/PROFIL_REHBERI.md
+
+name: template
+title: Şablon
+
+# Her model aşamasına eklenen genel kurallar
+instructions: |
+  Türkçe yaz. Emin olmadığın bilgiyi uydurma, "doğrulanmalı" diye işaretle.
+
+job_types:
+  - id: is
+    title: Örnek iş
+    watch: 00_Gelen              # bu klasöre düşen her dosya bir iş olur
+    unit: file                   # folder: her alt klasör bir iş
+    extensions: [.md, .txt]
+    output: Sonuclar/{date}_{job}
+    stages:
+      - id: taslak
+        title: Taslak
+        model: standard          # config.yaml -> models.chains
+        prompt: input/ klasöründeki materyalden kısa bir taslak çıkar.
+        outputs: [taslak.md]
+        approval: true           # sen onaylamadan sonraki aşama başlamaz
+      - id: son
+        title: Son sürüm
+        prompt: Onaylanan taslak.md dosyasını tamamla ve son halini yaz.
+        outputs: [sonuc.md]

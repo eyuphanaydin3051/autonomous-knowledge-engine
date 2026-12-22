@@ -46,3 +46,10 @@ __pycache__/
 .pytest_cache/
 *.db
 *.sqlite
+
+# Motorun çalışma alanı durumu
+.ake/
+_jobs/
+
+# Test artığı
+unused/
