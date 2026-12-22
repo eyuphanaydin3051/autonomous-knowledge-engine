@@ -6,6 +6,18 @@ An autonomous, profile-driven academic and technical knowledge pipeline that wat
 
 > **TR Özet:** Ders materyallerini (PDF, slayt, ödev, proje) otonom olarak tarayan, Markdown konu anlatımı ve LaTeX PDF üreten, sınav çalışma paketleri derleyen ve yerel web panosu ile Telegram bildirimleri sunan profil tabanlı açık kaynaklı bilgi motoru.
 
+## Önce bunu oku: iki ayrı klasör var
+
+| | Motor (bu repo) | Çalışma alanı (ör. `D:\Dersler`) |
+| :-- | :-- | :-- |
+| İçinde ne var | kod, örnek profil, belge | slaytlar, ödevler, çözümler, notlar, PDF'ler, `config.yaml`, `.env`, günlükler |
+| Nerede durur | GitHub'da, **herkese açık** | yalnız senin bilgisayarında |
+| Kim değiştirir | motoru geliştirirken sen | otomasyon ve sen |
+
+- Motor çalışma alanını okur ve oraya yazar. Çalışma alanındaki hiçbir dosya bu repoya kopyalanmaz.
+- Bu dal `ders-sistemi`: ders otomasyonunun tamamı. Diğer dal `main`: alandan bağımsız genel çekirdek. İkisi ayrı üründür, birbirine **birleştirilmez**.
+- Repoda çalışan yapay zekâ ajanlarının kuralları: [AGENTS.md](AGENTS.md).
+
 ---
 
 ## Architecture Overview

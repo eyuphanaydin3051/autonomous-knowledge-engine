@@ -50,3 +50,20 @@ __pycache__/
 # Test leftovers and verifier output written outside a workspace
 unused/
 sayisal-dogrulama.json
+
+# Workspace material must never enter this public repo
+*.doc
+*.docx
+*.ppt
+*.pptx
+*.xls
+*.xlsx
+*.xlsm
+*.zip
+*.rar
+*.7z
+*.mp4
+*.mov
+*.wav
+*.mp3
+0[0-9]_*/
