@@ -54,7 +54,8 @@ bırak, iş kendiliğinden başlar.
 Ayrıntılar: [Profil rehberi](docs/PROFIL_REHBERI.md). Hazır örnekler:
 
 - `example-video`: fikir → senaryo → çekim listesi → ses ve görüntü ekleme → kaba kurgu ve altyazı → yayın metinleri
-- `example-academic`: ders materyali → konu anlatımı ve özet; ödev → çözüm ve bağımsız denetim
+- Ders sistemi: ayrı bir dalda, kendi kurulum betiğiyle tam bir uygulama. `git clone -b ders-sistemi <repo-adresi>`,
+  ardından o daldaki `KURULUM.md`
 
 ## Yapı
 
@@ -65,7 +66,6 @@ core/panel/                web paneli
 core/tests/                testler (sahte modelle; ağ ve kota kullanmaz)
 core/claude-models.json    opus / sonnet / haiku adlarının karşılığı olan model sürümleri
 profiles/<ad>/             profile.yaml, skills/, tools/
-profiles/example-academic/suite/   eski, akademiye özel tam sistem (kendi README'si var, çekirdek kullanmaz)
 scripts/privacy-scan.py    commit öncesi kişisel veri taraması
 ```
 
