@@ -10,6 +10,18 @@ Klasöre bıraktığın materyali, senin tanımladığın aşamalardan geçirip 
 klasör izleme → kuyruk → aşamalar (model / komut / elle) → onay veya düzeltme notu → sonuç klasörü
 ```
 
+## Önce bunu oku: iki ayrı klasör var
+
+| | Motor (bu repo) | Çalışma alanı (ör. `workspace/`) |
+| :-- | :-- | :-- |
+| İçinde ne var | kod, örnek profil, belge | materyal, sonuçlar, `config.yaml`, `.env`, `_jobs/`, `.ake/` |
+| Nerede durur | GitHub'da, **herkese açık** | yalnız senin bilgisayarında |
+| Kim değiştirir | motoru geliştirirken sen | otomasyon ve sen |
+
+- Motor çalışma alanını okur ve oraya yazar. Çalışma alanındaki hiçbir dosya bu repoya kopyalanmaz.
+- Bu dal `main`: alandan bağımsız genel çekirdek. Diğer dal `ders-sistemi`: ders otomasyonunun tamamı. İkisi ayrı üründür, birbirine **birleştirilmez**.
+- Repoda çalışan yapay zekâ ajanlarının kuralları: [AGENTS.md](AGENTS.md).
+
 ## Neler yapar
 
 - **İzleme:** inmesi süren dosyayı bekler, aynı içeriği iki kez işlemez, türünü bilemediğini sana sorar.
