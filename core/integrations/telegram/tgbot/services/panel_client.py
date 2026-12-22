@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import dev_sessions  # type: ignore  # noqa: F401
 
+from tgbot.services.quota_wait import is_future
 from tgbot.services.config import (  # noqa: F401
     DEFAULT_DASHBOARD_HOST,
     DEFAULT_DASHBOARD_PORT,
@@ -113,7 +114,7 @@ def _read_local_quota(state_dir: Path) -> Dict[str, Any]:
     if not isinstance(data, dict):
         return {"paused": False, "reason": None, "manualLock": False}
     return {
-        "paused": bool(data.get("manual_lock") or data.get("retry_after") or data.get("PauseUntil")),
+        "paused": bool(data.get("manual_lock")) or is_future(data.get("retry_after")),
         "reason": data.get("reason") or data.get("Reason"),
         "manualLock": bool(data.get("manual_lock", False)),
     }

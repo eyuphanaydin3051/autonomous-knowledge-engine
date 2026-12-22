@@ -52,6 +52,45 @@ AfterAll {
     }
 }
 
+Describe 'Quota waits' {
+    BeforeEach {
+        Remove-Item -LiteralPath $GeminiPauseFile, $ClaudePauseFile -Force -ErrorAction SilentlyContinue
+        $script:QuotaWaitNote = ""
+        Mock Invoke-Agy { $true }
+        Mock Test-ClaudeBackupGate { $null }
+        Mock Send-QuotaAlarmOnce { }
+        function Set-TestPause([string]$Path, [int]$Minutes) {
+            @{ paused_at = (Get-Date).ToString("o"); retry_after = (Get-Date).AddMinutes($Minutes).ToString("o") } |
+                ConvertTo-Json | Set-Content -LiteralPath $Path -Encoding UTF8
+        }
+    }
+
+    It 'starts no model while the whole chain waits, and reports it once' {
+        Set-TestPause $GeminiPauseFile 300
+        Invoke-GeminiWithExternalFallbacks "gemini-helium-low" @("claude:sonnet:low") "x" "A" | Should -BeFalse
+        Invoke-GeminiWithExternalFallbacks "gemini-helium-low" @("claude:sonnet:low") "x" "B" | Should -BeFalse
+        Should -Invoke Invoke-Agy -Times 0 -Exactly
+        Should -Invoke Send-QuotaAlarmOnce -Times 1 -Exactly
+    }
+
+    It 'still uses a provider that is not waiting' {
+        Set-TestPause $ClaudePauseFile 300
+        Invoke-GeminiWithExternalFallbacks "claude:opus:medium" @("gemini-helium-low") "x" "A" | Should -BeTrue
+        Should -Invoke Invoke-Agy -Times 1 -Exactly -ParameterFilter { $Model -eq "gemini-helium-low" }
+    }
+
+    It 'runs again as soon as the reset time has passed' {
+        Set-TestPause $GeminiPauseFile -1
+        Invoke-GeminiWithExternalFallbacks "gemini-helium-low" @() "x" "A" | Should -BeTrue
+        Test-Path -LiteralPath $GeminiPauseFile | Should -BeFalse
+    }
+
+    It 'keeps the manual lock after its time' {
+        '{"manual_lock": true, "retry_after": "2020-01-01T00:00:00"}' | Set-Content -LiteralPath $GeminiPauseFile -Encoding UTF8
+        Test-QuotaWaiting "gemini" | Should -BeTrue
+    }
+}
+
 Describe 'Pattern Matching ($SolutionPattern and $HomeworkPattern)' {
     It 'matches solution filenames with $SolutionPattern' {
         $solutionNames = @("HW4_S_F26", "Quiz1_Solutions", "Midterm_Answer_Key", "PS2_Soln")

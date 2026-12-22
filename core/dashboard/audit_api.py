@@ -1857,24 +1857,12 @@ def _save_project_checkpoint(
     ok: bool,
     is_rate_limit: bool,
     timed_out: bool,
-    err_detail: str = "",
     stop_reason: str = "",
 ) -> bool:
-    """Persist Claude session_id & pause state on 5h limit/timeout for autonomous --resume."""
+    """Persist the Claude session_id on limit/timeout for autonomous --resume.
+
+    The quota wait itself is written by `_run_light_model_chain`, which knows the provider."""
     now_dt = datetime.now().astimezone()
-    if (not ok) and is_rate_limit:
-        pause_path = state_dir / ".claude-quota-pause.json"
-        until_dt = now_dt + timedelta(minutes=30)
-        _write_json_atomic(
-            pause_path,
-            {
-                "paused_at": now_dt.isoformat(),
-                "retry_after": until_dt.isoformat(),
-                "provider": "claude",
-                "reason": "CLAUDE_5H_LIMIT",
-                "detail": str(err_detail or "")[:240],
-            },
-        )
     if project_file is None or not project_file.is_file():
         return False
     pdata = _read_json_safe(project_file, None)
@@ -1904,7 +1892,7 @@ def _save_project_checkpoint(
     elif not kaldigi.get("faz_no") and pdata.get("aktif_faz_no"):
         kaldigi["faz_no"] = pdata.get("aktif_faz_no")
     why = (
-        "5 saatlik Claude limiti doldu" if is_rate_limit
+        "Model limiti doldu" if is_rate_limit
         else (f"Bekci durdurdu: {stop_reason}" if stop_reason else ("Zaman asimi" if timed_out else "Oturum yarida kesildi"))
     )
     kaldigi["acik_notlar"] = f"{why}; limit/kuyruk acilinca proje zamanlayici claude --resume ile otomatik devam edecek."
@@ -2028,7 +2016,6 @@ def _run_dispatched_agent_worker(
     response_txt = str(run_res.get("response") or "").strip()
     is_rate_limit = bool(run_res.get("is_rate_limit"))
     hit_timeout = bool(run_res.get("timed_out"))
-    err_detail = str(run_res.get("stderr") or "").strip()
     if not conv_id and used_model.lower().startswith("claude:") and not ok:
         conv_id = _recover_claude_session_id(started, task_prompt)
 
@@ -2048,7 +2035,6 @@ def _run_dispatched_agent_worker(
             ok=ok,
             is_rate_limit=is_rate_limit,
             timed_out=hit_timeout,
-            err_detail=err_detail,
             stop_reason=watchdog_reason,
         )
         if checkpoint_saved and not response_txt:

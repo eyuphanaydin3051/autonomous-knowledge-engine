@@ -346,6 +346,17 @@ def _parse_claude_reset_text(text: Optional[str], now_local: datetime) -> Option
         return None
 
 
+def _quota_came_back(usage: Dict[str, Any], pause: Dict[str, Any], now_local: datetime) -> bool:
+    """A wait older than an hour is ignored when real usage shows room in both windows."""
+    try:
+        started = datetime.fromisoformat(str(pause.get("paused_at"))[:19])
+    except ValueError:
+        return False
+    left = [usage["session_remaining_pct"], usage["weekly_remaining_pct"]]
+    old = now_local.replace(tzinfo=None) - started >= timedelta(hours=1)
+    return old and all(pct is not None and pct >= 5 for pct in left)
+
+
 def fetch_claude_usage_status(
     claude_exe_cfg: str = "auto",
     *,
@@ -468,9 +479,11 @@ def fetch_claude_usage_status(
                     until_dt = datetime.fromisoformat(str(pdata["retry_after"]).replace("Z", "+00:00"))
                     if until_dt.tzinfo is None:
                         until_dt = until_dt.replace(tzinfo=now_local.tzinfo)
-                    if now_local < until_dt.astimezone(now_local.tzinfo):
+                    until_local = until_dt.astimezone(now_local.tzinfo)
+                    if now_local < until_local and not _quota_came_back(result, pdata, now_local):
                         result["paused"] = True
-                        result["pause_until"] = until_dt.astimezone(now_local.tzinfo).strftime("%H:%M")
+                        same_day = until_local.date() == now_local.date()
+                        result["pause_until"] = until_local.strftime("%H:%M" if same_day else "%d.%m %H:%M")
                 except Exception:
                     pass
 

@@ -2172,8 +2172,10 @@ def handle_action(action: str) -> Dict[str, Any]:
         return res
 
     if action == "reset_quota":
-        if QUOTA_PATH.exists():
-            QUOTA_PATH.unlink()
+        waits = [p for p in (QUOTA_PATH, QUOTA_PATH.with_name(".claude-quota-pause.json")) if p.exists()]
+        for path in waits:
+            path.unlink()
+        if waits:
             return {"ok": True, "message": "Kota bekleme kilidi temizlendi."}
         return {"ok": True, "message": "Aktif kota beklemesi zaten yok."}
 

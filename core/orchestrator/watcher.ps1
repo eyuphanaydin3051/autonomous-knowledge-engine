@@ -680,39 +680,94 @@ function Parse-ModelSpec([string]$ModelSpec) {
     }
 }
 
-function Test-ClaudeQuotaPaused {
-    if (-not (Test-Path -LiteralPath $ClaudePauseFile)) { return $false }
-    try {
-        $raw = Get-Content -LiteralPath $ClaudePauseFile -Raw -Encoding UTF8
-        if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
-        $d = $raw | ConvertFrom-Json
-        if ($d.retry_after) {
-            $until = [datetime]::Parse([string]$d.retry_after)
-            if ((Get-Date) -lt $until) { return $true }
-        }
-        Remove-Item -LiteralPath $ClaudePauseFile -Force -ErrorAction SilentlyContinue
-    } catch { }
-    return $false
+# --- Quota waits ----------------------------------------------------------------------------
+# A quota error stops the provider until its real reset time (rules: quota_wait.py). Nothing is
+# started before that; the first round after it simply runs the waiting work.
+function Get-QuotaProvider([string]$Model) {
+    if ((Parse-ModelSpec $Model).Provider -eq "claude") { return "claude" }
+    return "gemini"
 }
 
-function Set-ClaudeQuotaPauseFromLog([string]$ErrDetail = "") {
-    $errLogFile = Join-Path $ScriptDir "canli-hata.log"
-    $txt = $ErrDetail
-    if ([string]::IsNullOrWhiteSpace($txt) -and (Test-Path -LiteralPath $errLogFile)) {
-        try { $txt = Get-Content -LiteralPath $errLogFile -Raw -Encoding UTF8 } catch { }
+function Get-QuotaPauseFile([string]$Provider) {
+    if ($Provider -eq "claude") { return $ClaudePauseFile }
+    return $GeminiPauseFile
+}
+
+function Get-QuotaPauseData([string]$Provider) {
+    $path = Get-QuotaPauseFile $Provider
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+function Invoke-QuotaWaitTool([string]$Action, [string]$Provider, [string]$ErrorFile = "") {
+    $toolPy = Join-Path $PSScriptRoot "quota_wait.py"
+    $pyExe = Resolve-AkePythonExecutable
+    if ((-not $pyExe) -or (-not (Test-Path -LiteralPath $toolPy))) { return $null }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $out = & $pyExe $toolPy $Action "--provider=$Provider" "--config=$($Cfg.ConfigPath)" "--error-file=$ErrorFile" 2>$null
+        return (($out -join "`n") | ConvertFrom-Json)
+    } catch {
+        return $null
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
-    if ($txt -match "(?i)(rate[\s_-]*limit|usage[\s_-]*limit|429|overloaded|quota|limit\s+reached|hit\s+your\s+limit)") {
+}
+
+function Test-QuotaWaiting([string]$Provider) {
+    $data = Get-QuotaPauseData $Provider
+    if ($null -eq $data) { return $false }
+    if ($data.manual_lock -eq $true) { return $true }
+    try {
         $now = Get-Date
-        $until = $now.AddMinutes(20)
-        $obj = [PSCustomObject]@{
-            paused_at   = $now.ToString("o")
-            retry_after = $until.ToString("o")
-            provider    = "claude"
-            reason      = "CLAUDE_RATE_LIMIT"
+        if ($now -ge [datetime]::Parse([string]$data.retry_after)) {
+            Remove-Item -LiteralPath (Get-QuotaPauseFile $Provider) -Force -ErrorAction SilentlyContinue
+            Write-Log "[KOTA_BEKLEME_BITTI] $Provider kotasinin yenilenme saati gecti; bekleyen isler devam ediyor."
+            return $false
         }
-        $obj | ConvertTo-Json -Depth 3 | Set-Content -Path $ClaudePauseFile -Encoding UTF8
-        Write-Log "[CLAUDE_KOTA_BEKLEME] Claude rate/usage limiti algilandi; 20 dk ($($until.ToString('HH:mm'))) yedek modele yonlendirilecek."
+        $checked = if ($data.checked_at) { $data.checked_at } else { $data.paused_at }
+        if ($now -lt ([datetime]::Parse([string]$checked)).AddMinutes(60)) { return $true }
+    } catch {
+        Remove-Item -LiteralPath (Get-QuotaPauseFile $Provider) -Force -ErrorAction SilentlyContinue
+        return $false
     }
+    # Hourly 0-token look at the real quota: it may have come back early.
+    $res = Invoke-QuotaWaitTool "check" $Provider
+    if ($res -and ($res.waiting -eq $false)) {
+        Write-Log "[KOTA_ERKEN_ACILDI] $Provider kotasi beklenenden once acildi; bekleme kaldirildi."
+        return $false
+    }
+    return $true
+}
+
+function Save-QuotaWaitFromLog([string]$Provider) {
+    $res = Invoke-QuotaWaitTool "record" $Provider (Join-Path $ScriptDir "canli-hata.log")
+    if ($res -and $res.waiting) {
+        Write-Log "[KOTA_BEKLEME] $Provider kotasi doldu; $(Get-PauseUntilText $Provider) saatine kadar bu saglayici denenmeyecek (kaynak: $($res.source))."
+    }
+}
+
+# True when no model of the chain may start now. Callers ask before preparing a job, so a waiting
+# file costs neither a staging folder nor a status change.
+function Test-ChainWaiting([string]$Primary, [string[]]$Fallbacks, [string]$TargetDesc) {
+    $script:LastClaudeGateBlock = $null
+    $primaryProvider = Get-QuotaProvider $Primary
+    foreach ($model in (@($Primary) + @($Fallbacks) | Where-Object { $_ })) {
+        $provider = Get-QuotaProvider $model
+        if (Test-QuotaWaiting $provider) { continue }
+        if (($provider -eq "claude") -and ($primaryProvider -ne "claude")) {
+            if (-not (Test-ClaudeBackupGate $model $TargetDesc)) { continue }
+        }
+        return $false
+    }
+    if (-not $script:QuotaWaitNote) {
+        $until = @("gemini", "claude") | Where-Object { Test-QuotaWaiting $_ } | ForEach-Object { "$_ $(Get-PauseUntilText $_)" }
+        $script:QuotaWaitNote = $until -join ", "
+        Write-Log "[KOTA_BEKLENIYOR] Kullanilabilir model yok; isler kuyrukta bekliyor (yenilenme: $($script:QuotaWaitNote)). Ilk bekleyen: $TargetDesc"
+        Send-QuotaAlarmOnce $TargetDesc
+    }
+    return $true
 }
 
 function Save-AgySessionRecord([string]$TargetDesc, [string]$Model, [string]$ConvId, [int]$ExitCode, $DurationSec = $null, $TotalTokens = $null) {
@@ -741,6 +796,9 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     if (Test-PauseRequested) {
         return $false
     }
+    # The error text decides how long a provider waits, so it must belong to this run.
+    $errLogFile = Join-Path $ScriptDir "canli-hata.log"
+    Set-Content -Path $errLogFile -Value "" -Encoding UTF8
     $spec = Parse-ModelSpec $Model
     $isClaude = ($spec.Provider -eq "claude")
     $cliName = if ($isClaude) { "claude" } else { "agy" }
@@ -759,7 +817,6 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     }
     if (-not (Ensure-TurnLock)) { return $false }
 
-    $errLogFile = Join-Path $ScriptDir "canli-hata.log"
     $safePrompt = '"' + (($PromptText -replace "`r?`n", " ") -replace '"', '\"') + '"'
     $resumeId = Get-LastSessionId $TargetDesc $Model
     $telemetrySkill = if ($script:CurrentTelemetrySkill) { $script:CurrentTelemetrySkill } else { $Mode }
@@ -928,41 +985,8 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
     return $false
 }
 
-function Get-QuotaPauseData {
-    if (-not (Test-Path -LiteralPath $GeminiPauseFile)) { return $null }
-    try {
-        $raw = Get-Content -LiteralPath $GeminiPauseFile -Raw -Encoding UTF8
-        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
-        return ($raw | ConvertFrom-Json)
-    } catch {
-        return $null
-    }
-}
-
-function Save-QuotaPauseData(
-    [datetime]$PausedAt,
-    [datetime]$RetryAfter,
-    [int]$BackoffStep,
-    [string]$ErrorCode,
-    [bool]$ManualLock = $false
-) {
-    $pIso = $PausedAt.ToString("o")
-    $rIso = $RetryAfter.ToString("o")
-    $obj = [PSCustomObject]@{
-        paused_at    = $pIso
-        retry_after  = $rIso
-        backoff_step = $BackoffStep
-        error_code   = $ErrorCode
-        manual_lock  = $ManualLock
-        PausedAt     = $pIso
-        PauseUntil   = $rIso
-        Reason       = "GEMINI_SHARED_QUOTA_EXHAUSTED ($ErrorCode)"
-    }
-    $obj | ConvertTo-Json -Depth 3 | Set-Content -Path $GeminiPauseFile -Encoding UTF8
-}
-
 function Invoke-QuotaProbe {
-    $pauseData = Get-QuotaPauseData
+    $pauseData = Get-QuotaPauseData "gemini"
     if ($pauseData -and ($pauseData.manual_lock -eq $true)) {
         Write-Log "[KOTA_PROBE_KILITLI] manual_lock aktif; kota testi atlandi."
         return [PSCustomObject]@{
@@ -1042,19 +1066,6 @@ function Invoke-QuotaProbe {
         }
     }
 
-    $prevStep = 0
-    $pausedAt = $now
-    if ($pauseData) {
-        if ($null -ne $pauseData.backoff_step) {
-            try { $prevStep = [int]$pauseData.backoff_step } catch { $prevStep = 0 }
-        }
-        $pStr = if ($pauseData.paused_at) { [string]$pauseData.paused_at } elseif ($pauseData.PausedAt) { [string]$pauseData.PausedAt } else { "" }
-        if ($pStr) {
-            try { $pausedAt = [datetime]::Parse($pStr) } catch { $pausedAt = $now }
-        }
-    }
-    $nextStep = if ($prevStep -ge 1) { $prevStep + 1 } else { 1 }
-    $backoffMin = if ($nextStep -le 1) { 30 } else { 60 }
     $combinedErr = "$errOut`n$stdOut"
     $errCode = if ($combinedErr -match "(?i)RESOURCE_EXHAUSTED") {
         "RESOURCE_EXHAUSTED"
@@ -1065,10 +1076,12 @@ function Invoke-QuotaProbe {
     } else {
         "EXIT_$code"
     }
-
-    $retryAt = $now.AddMinutes($backoffMin)
-    Save-QuotaPauseData -PausedAt $pausedAt -RetryAfter $retryAt -BackoffStep $nextStep -ErrorCode $errCode -ManualLock $false
-    Write-Log ("[KOTA_PROBE_BASARISIZ] Model '$probeModel' probe basarisiz (ExitCode: $code, Error: $errCode); yeni deneme " + $retryAt.ToString("yyyy-MM-dd HH:mm") + " (step=$nextStep, ${backoffMin}dk).")
+    $errFile = Join-Path $ScriptDir ".kota-probe-hata.txt"
+    Set-Content -LiteralPath $errFile -Value $combinedErr -Encoding UTF8
+    $wait = Invoke-QuotaWaitTool "record" "gemini" $errFile
+    Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    $retryText = if ($wait -and $wait.waiting) { Get-PauseUntilText "gemini" } else { "degismedi" }
+    Write-Log "[KOTA_PROBE_BASARISIZ] Model '$probeModel' yanit vermedi (ExitCode: $code, Error: $errCode); bekleme: $retryText."
     return [PSCustomObject]@{
         ok           = $false
         reason       = "probe_failed"
@@ -1202,83 +1215,29 @@ function Test-NightWeeklyLimitSufficient([string]$ModeLabel) {
     }
 }
 
-function Test-GeminiQuotaPaused {
-    if (-not (Test-Path -LiteralPath $GeminiPauseFile)) { return $false }
-    try {
-        $data = Get-QuotaPauseData
-        if ($null -eq $data) {
-            Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
-            return $false
-        }
-        if ($data.manual_lock -eq $true) {
-            return $true
-        }
-        $retryStr = if ($data.retry_after) { [string]$data.retry_after } elseif ($data.PauseUntil) { [string]$data.PauseUntil } else { "" }
-        if ([string]::IsNullOrWhiteSpace($retryStr)) {
-            Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
-            return $false
-        }
-        $retryAfter = [datetime]::Parse($retryStr)
-        if ((Get-Date) -lt $retryAfter) {
-            return $true
-        }
-        $probeRes = Invoke-QuotaProbe
-        if ($probeRes -and ($probeRes.ok -eq $true)) {
-            return $false
-        }
-        return $true
-    } catch {
-        Remove-Item -LiteralPath $GeminiPauseFile -Force -ErrorAction SilentlyContinue
-        return $false
-    }
-}
-
-function Set-GeminiQuotaPauseFromLog {
-    $errLog = Join-Path $ScriptDir "canli-hata.log"
-    if (-not (Test-Path -LiteralPath $errLog)) { return }
-    $raw = Get-Content -LiteralPath $errLog -Raw -Encoding UTF8
-    if ($raw -notmatch "(?i)(RESOURCE_EXHAUSTED|Individual quota reached|429)") { return }
-
-    $existing = Get-QuotaPauseData
-    $prevStep = 0
-    $manualLock = $false
-    if ($existing) {
-        if ($null -ne $existing.backoff_step) {
-            try { $prevStep = [int]$existing.backoff_step } catch { $prevStep = 0 }
-        }
-        if ($existing.manual_lock -eq $true) { $manualLock = $true }
-    }
-
-    $backoffStep = if ($prevStep -ge 1) { $prevStep + 1 } else { 1 }
-    $backoffMin = if ($backoffStep -le 1) { 30 } else { 60 }
-    $delaySec = $backoffMin * 60
-
-    if ($raw -match "Resets in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?") {
-        $h = if ($matches[1]) { [int]$matches[1] } else { 0 }
-        $m = if ($matches[2]) { [int]$matches[2] } else { 0 }
-        $s = if ($matches[3]) { [int]$matches[3] } else { 0 }
-        $totalSec = ($h * 3600) + ($m * 60) + $s
-        if ($totalSec -gt 0) {
-            $delaySec = [Math]::Min($totalSec, $backoffMin * 60)
-        }
-    }
-
-    $errCode = if ($raw -match "(?i)RESOURCE_EXHAUSTED") { "RESOURCE_EXHAUSTED" } else { "429" }
-    $now = Get-Date
-    $pauseUntil = $now.AddSeconds($delaySec)
-    Save-QuotaPauseData -PausedAt $now -RetryAfter $pauseUntil -BackoffStep $backoffStep -ErrorCode $errCode -ManualLock $manualLock
-    Write-Log ("[GEMINI_ORTAK_KOTA_BEKLEME] Gemini ortak kotasi doldu ($errCode, step=$backoffStep); " + $pauseUntil.ToString("yyyy-MM-dd HH:mm") + " tarihine kadar yedek modeller kullanilacak.")
-}
-
 # --- Claude Code backup gate (same rules as the Python router) --------------------------------
 # A `claude:` model after agy models in a chain is a BACKUP: it runs only when real /usage leaves
 # the project floors free and the backup's own booked share is under its cap
 # (config models.claude_backup). Night chains get no Claude backup.
+# A refusal holds for the rest of the round and a permit until its run is booked, so one job asks
+# /usage once.
+$script:ClaudeGateBlocks = @{}
+$script:ClaudeGatePermits = @{}
+$script:QuotaWaitNote = ""
+
 function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
     if ($Mode -in @("NightPipeline", "DailyAudit")) {
         Write-Log "[CLAUDE_YEDEK_GECE_YOK] Gece hattinda Claude Code yedegi kullanilmaz ($Model) -> Hedef: $TargetDesc"
         return $null
     }
+    # Course of the job ("<COURSE> / file.pdf ...") lets the active exam course use the relaxed limits.
+    $jobCourse = if ($TargetDesc -match '^\s*([A-Za-z]+_\d+)\b') { $matches[1] } else { "" }
+    if ($script:ClaudeGateBlocks.ContainsKey($jobCourse)) {
+        $script:LastClaudeGateBlock = $script:ClaudeGateBlocks[$jobCourse]
+        return $null
+    }
+    $permit = $script:ClaudeGatePermits[$jobCourse]
+    if ($permit -and (Test-Path -LiteralPath $permit)) { return $permit }
     $gatePy = Join-Path $PSScriptRoot "claude_backup_gate.py"
     $pyExe = Resolve-AkePythonExecutable
     if ((-not $pyExe) -or (-not (Test-Path -LiteralPath $gatePy))) {
@@ -1286,8 +1245,6 @@ function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
         return $null
     }
     $ctxFile = Join-Path $ScriptDir (".claude-yedek-ctx-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".json")
-    # Course of the job ("<COURSE> / file.pdf ...") lets the active exam course use the relaxed limits.
-    $jobCourse = if ($TargetDesc -match '^\s*([A-Za-z]+_\d+)\b') { $matches[1] } else { "" }
     $prevEap = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
@@ -1300,10 +1257,12 @@ function Test-ClaudeBackupGate([string]$Model, [string]$TargetDesc) {
     }
     if ($res -and ($res.allowed -eq $true)) {
         Write-Log "[CLAUDE_YEDEK_IZIN] $Model agy yedegi olarak calisacak ($($res.reason)) -> Hedef: $TargetDesc"
+        $script:ClaudeGatePermits[$jobCourse] = $ctxFile
         return $ctxFile
     }
     $why = if ($res) { [string]$res.reason } else { "kapi yaniti okunamadi" }
     $script:LastClaudeGateBlock = ($why -replace '\s*\(.*$', '')
+    $script:ClaudeGateBlocks[$jobCourse] = $script:LastClaudeGateBlock
     Write-Log "[CLAUDE_YEDEK_ENGELLENDI] $Model atlandi: $why -> Hedef: $TargetDesc"
     Remove-Item -LiteralPath $ctxFile -Force -ErrorAction SilentlyContinue
     return $null
@@ -1319,7 +1278,7 @@ function Save-ClaudeBackupUsage([string]$CtxFile) {
         [void](& $pyExe $gatePy book --config "$($Cfg.ConfigPath)" --ctx "$CtxFile" 2>$null)
     } catch { } finally {
         $ErrorActionPreference = $prevEap
-        Remove-Item -LiteralPath $CtxFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $CtxFile -Force -ErrorAction Ignore
     }
 }
 
@@ -1328,20 +1287,16 @@ function Save-ClaudeBackupUsage([string]$CtxFile) {
 # with the known reset times. Any successful model run clears the state.
 $QuotaAlarmFile = Join-Path $ScriptDir ".kota-alarm-durumu.json"
 
-function Get-PauseUntilText([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "" }
-    try {
-        $d = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
-        $r = if ($d.retry_after) { [string]$d.retry_after } elseif ($d.PauseUntil) { [string]$d.PauseUntil } else { "" }
-        if ($r) { return ([datetime]::Parse($r)).ToString("dd.MM HH:mm") }
-    } catch { }
-    return ""
+function Get-PauseUntilText([string]$Provider) {
+    $data = Get-QuotaPauseData $Provider
+    if ($data -and ($data.manual_lock -eq $true)) { return "elle kilitli" }
+    try { return ([datetime]::Parse([string]$data.retry_after)).ToString("dd.MM HH:mm") } catch { return "" }
 }
 
 function Send-QuotaAlarmOnce([string]$TargetDesc) {
     $parts = @(); $lines = @()
-    if (Test-GeminiQuotaPaused) { $parts += "gemini"; $lines += "Gemini (agy): kota dolu, yeniden deneme " + (Get-PauseUntilText $GeminiPauseFile) }
-    if (Test-ClaudeQuotaPaused) { $parts += "claude"; $lines += "Claude Code: limit, yeniden deneme " + (Get-PauseUntilText $ClaudePauseFile) }
+    if (Test-QuotaWaiting "gemini") { $parts += "gemini"; $lines += "Gemini (agy): kota dolu, yenilenme " + (Get-PauseUntilText "gemini") }
+    if (Test-QuotaWaiting "claude") { $parts += "claude"; $lines += "Claude Code: limit dolu, yenilenme " + (Get-PauseUntilText "claude") }
     if ($script:LastClaudeGateBlock) { $parts += "claude-kapi"; $lines += "Claude Code yedegi: $($script:LastClaudeGateBlock)" }
     $key = if ($parts.Count) { ($parts | Sort-Object) -join "+" } else { "bilinmeyen" }
     $prev = $null
@@ -1351,7 +1306,11 @@ function Send-QuotaAlarmOnce([string]$TargetDesc) {
         return
     }
     [PSCustomObject]@{ key = $key; sent_at = (Get-Date).ToString("o"); target = $TargetDesc } | ConvertTo-Json -Depth 3 | Set-Content -Path $QuotaAlarmFile -Encoding UTF8
-    $msg = "Tüm birincil ve yedek modeller başarısız oldu: $TargetDesc"
+    $msg = if ($script:QuotaWaitNote) {
+        "Kullanılabilir model yok. Bekleyen işler kota yenilenince kendiliğinden devam edecek. İlk bekleyen: $TargetDesc"
+    } else {
+        "Tüm birincil ve yedek modeller başarısız oldu: $TargetDesc"
+    }
     if ($lines.Count) { $msg += "`n" + ($lines -join "`n") }
     $msg += "`nAynı kota durumu sürdükçe bu bildirim tekrarlanmayacak."
     Send-AkeNotification -Config $Cfg -EventType "quota_exhausted" -Title "Model Havuzu / Kota Alarmı" -Message $msg
@@ -1388,13 +1347,14 @@ function Invoke-GeminiWithExternalFallbacks(
     [int]$TimeoutMinutes = 45,
     [string]$RetryTagOnGpt = ""
 ) {
+    if (Test-ChainWaiting $PrimaryGemini $ExternalFallbacks $TargetDesc) { return $false }
     $prevFallback = $script:CurrentFallbackUsed
     $script:LastClaudeGateBlock = $null
     try {
         $script:CurrentFallbackUsed = $false
         $primarySpec = Parse-ModelSpec $PrimaryGemini
         if ($primarySpec.Provider -eq "claude") {
-            if (-not (Test-ClaudeQuotaPaused)) {
+            if (-not (Test-QuotaWaiting "claude")) {
                 if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
                     Clear-QuotaAlarmState
                     return $true
@@ -1406,13 +1366,13 @@ function Invoke-GeminiWithExternalFallbacks(
                 if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
                     return $false
                 }
-                Set-ClaudeQuotaPauseFromLog
+                Save-QuotaWaitFromLog "claude"
                 Write-Log "UYARI: $PrimaryGemini basarisiz oldu (Claude CLI hata/limit); yedek zincire geciliyor -> Hedef: $TargetDesc"
             } else {
                 Write-Log "[CLAUDE_KOTA_PAS] Claude kotasi beklemede ($PrimaryGemini atlandi); yedek modele geciliyor -> Hedef: $TargetDesc"
             }
         } else {
-            if (-not (Test-GeminiQuotaPaused)) {
+            if (-not (Test-QuotaWaiting "gemini")) {
                 if (Invoke-Agy $PrimaryGemini $PromptText $TargetDesc $TimeoutMinutes) {
                     Clear-QuotaAlarmState
                     return $true
@@ -1424,7 +1384,7 @@ function Invoke-GeminiWithExternalFallbacks(
                 if ((-not $script:LockAcquired) -and (Test-Path -LiteralPath $LockFile)) {
                     return $false
                 }
-                Set-GeminiQuotaPauseFromLog
+                Save-QuotaWaitFromLog "gemini"
                 Write-Log "UYARI: $PrimaryGemini basarisiz oldu (ortak Gemini kotasi/hata); yedek zincire geciliyor -> Hedef: $TargetDesc"
             } else {
                 Write-Log "[GEMINI_KOTA_PAS] Ortak Gemini kotasi beklemede ($PrimaryGemini atlandi); dogrudan yedek modelle baslatiliyor -> Hedef: $TargetDesc"
@@ -1434,11 +1394,11 @@ function Invoke-GeminiWithExternalFallbacks(
         $script:CurrentFallbackUsed = $true
         foreach ($fb in $ExternalFallbacks) {
             $fbSpec = Parse-ModelSpec $fb
-            if (($fbSpec.Provider -eq "claude") -and (Test-ClaudeQuotaPaused)) {
+            if (($fbSpec.Provider -eq "claude") -and (Test-QuotaWaiting "claude")) {
                 Write-Log "[CLAUDE_KOTA_PAS] Yedek $fb atlandi (Claude kotasi beklemede) -> Hedef: $TargetDesc"
                 continue
             }
-            if (($fbSpec.Provider -eq "agy") -and ($fbSpec.Model -like "gemini-*") -and (Test-GeminiQuotaPaused)) {
+            if (($fbSpec.Provider -eq "agy") -and (Test-QuotaWaiting "gemini")) {
                 Write-Log "[GEMINI_KOTA_PAS] Yedek $fb atlandi (Gemini kotasi beklemede) -> Hedef: $TargetDesc"
                 continue
             }
@@ -1454,9 +1414,7 @@ function Invoke-GeminiWithExternalFallbacks(
                 Clear-QuotaAlarmState
                 return $true
             }
-            if ($fbSpec.Provider -eq "claude") {
-                Set-ClaudeQuotaPauseFromLog
-            }
+            Save-QuotaWaitFromLog (Get-QuotaProvider $fb)
             if (-not (Test-InternetConnection)) {
                 Write-Log "[BAGLANTI_YOK] Internet olmadigi icin sonraki yedege gecilmedi -> $TargetDesc"
                 return $false
@@ -2322,6 +2280,7 @@ function Invoke-ScatteredAndMediaTriage([int]$MaxItems = 3) {
         $courseLabel = if ($item.Course) { $item.Course } else { "Belirsiz (Kok Dizin)" }
         $triageScope = if ($item.Course) { $item.Course } else { "Root" }
         if (-not (Assert-SyncStableOrRecord $triageScope $f)) { continue }
+        if (Test-ChainWaiting $Cfg.Models.StandardPrimary $Cfg.Models.StandardFallbacks "Triyaj: $courseLabel / $($f.Name)") { break }
 
         # Faz 4 pre-screen: blurry/tiny/low-contrast images or unknown/low-confidence items -> _Inceleme_Gerekli
         $reviewScript = Join-Path $PSScriptRoot "review_router.py"
@@ -2706,6 +2665,7 @@ function Sync-RawMaterialFolders {
 
 function Invoke-HomeworkTwoStage([string]$CourseName, [System.IO.FileInfo]$TargetFile, [string]$Label) {
     if (Test-PauseRequested) { return $false }
+    if (Test-ChainWaiting $Cfg.Models.HomeworkPrimary $Cfg.Models.HomeworkFallbacks "$CourseName / $($TargetFile.Name)") { return $false }
     Set-FileStatusEntry $CourseName $TargetFile "Processing" "Homework two-stage"
     Save-FileStatuses
 
@@ -2791,6 +2751,7 @@ function Run-OldTopicBatch([string]$PreferredCourse, [int]$Limit) {
                 (-not (Has-CompletedPdf $c $_.BaseName))
             })
             if (($incomplete.Count -eq 0) -and ($pending.Count -eq 0)) { continue }
+            if (Test-ChainWaiting $Cfg.Models.StandardPrimary $Cfg.Models.StandardFallbacks "$c / konu kuyrugu") { continue }
 
             $wf = Get-WorkflowName $c
             $wfPath = Join-Path $RootDir ".agent\workflows\$wf"
@@ -3522,6 +3483,7 @@ function Process-NewFilesWithRules([int]$Minutes, [int]$MaxItems = 10) {
                 $item = $q[$idx]
                 $indices[$c] = $idx + 1
                 $t = $item.File
+                if (Test-ChainWaiting $Cfg.Models.StandardPrimary $Cfg.Models.StandardFallbacks "$c / $($t.Name)") { continue }
                 Set-FileStatusEntry $c $t "Processing" "Topic processing"
                 Save-FileStatuses
                 $base = $t.BaseName
@@ -4015,6 +3977,7 @@ finally {
         try { Sync-RawMaterialFolders } catch { }
         try { Sync-KnowledgeIndex } catch { }
         try { [void](Update-PriorityQueue $WindowMinutes) } catch { }
+        foreach ($permit in $script:ClaudeGatePermits.Values) { Remove-Item -LiteralPath $permit -Force -ErrorAction Ignore }
         try {
             $mapScript = Join-Path $PSScriptRoot "map-generator.ps1"
             if (Test-Path -LiteralPath $mapScript) { & $mapScript -ConfigPath $Cfg.ConfigPath *>$null }
@@ -4027,6 +3990,7 @@ finally {
             if ([string]::IsNullOrWhiteSpace($script:LiveSummary)) {
                 $script:LiveSummary = "$Mode turu tamamlandı."
             }
+            if ($script:QuotaWaitNote) { $script:LiveSummary += " Kota bekleniyor (yenilenme: $($script:QuotaWaitNote))." }
             Update-LiveRunState -State $finalState -Step $script:CurTotal -TotalSteps $script:CurTotal -Percent 100 -StageTitle $finalTitle -StageDetail "" -Summary $script:LiveSummary -EventLine "Tur tamamlandı"
             Write-Log "[TUR_TAMAMLANDI] Mod: $Mode | Sure: $([Math]::Round($script:LiveRunStopwatch.Elapsed.TotalSeconds, 1)) sn | Ozet: $script:LiveSummary"
         }

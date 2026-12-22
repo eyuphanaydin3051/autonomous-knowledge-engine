@@ -34,6 +34,7 @@ from tgbot.services.usage import (  # noqa: F401
     format_agy_usage,
     format_claude_usage_block,
 )
+from tgbot.services.quota_wait import format_until
 from tgbot.services.config import (  # noqa: F401
     _read_json_safe,
 )
@@ -122,7 +123,7 @@ def _claude_side_status(state_p: Optional[Path], ws_p: Optional[Path]) -> Dict[s
             try:
                 until = datetime.fromisoformat(str(pause["retry_after"]))
                 if until > datetime.now(until.tzinfo or None):
-                    out["pause_until"] = until.strftime("%H:%M")
+                    out["pause_until"] = format_until(until)
             except Exception:
                 pass
         log_p = state_p / "proje-zamanlayici.log"

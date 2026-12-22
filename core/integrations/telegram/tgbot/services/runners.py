@@ -40,7 +40,9 @@ from tgbot.services.cli import (  # noqa: F401
 from tgbot.services.claude_gate import (  # noqa: F401
     _claude_backup_book,
     _claude_backup_gate,
+    _backup_settings,
 )
+from tgbot.services import quota_wait
 
 logger = logging.getLogger("ake.telegram.router")
 
@@ -219,6 +221,8 @@ def _run_light_model_chain(
     last_err: str = ""
     last_is_rate_limit: bool = False
     skipped: List[Dict[str, str]] = []
+    state_dir = _backup_settings()[1] if runner is None else None
+    exes = {"agy_exe": agy_exe_cfg, "claude_exe": claude_exe_cfg}
     for model_name in models:
         provider, cli_model, effort = _parse_model_spec(model_name)
         violation = model_rule_violation(model_name)
@@ -230,6 +234,13 @@ def _run_light_model_chain(
         exe_path = claude_exe_path if provider == "claude" else agy_exe_path
         if exe_path is None:
             skipped.append({"model": model_name, "reason": "CLI bulunamadı"})
+            continue
+        quota_pool = "claude" if provider == "claude" else "gemini"
+        wait_until = quota_wait.waiting_until(quota_pool, state_dir, **exes)
+        if wait_until is not None:
+            last_is_rate_limit = True
+            last_err = f"Kota dolu, yenilenme: {quota_wait.format_until(wait_until)}"
+            skipped.append({"model": model_name, "reason": last_err})
             continue
         backup_ctx: Optional[Dict[str, Any]] = None
         if provider == "claude" and runner is None and models and _parse_model_spec(models[0])[0] != "claude":
@@ -348,14 +359,13 @@ def _run_light_model_chain(
             last_cid = parsed_cid
         if combined_err.strip():
             last_err = combined_err.strip()[:600]
-        is_quota_err = bool(
-            re.search(
-                r"(?i)(quota|429|rate[\s_-]*limit|usage[\s_-]*limit|hit\s+your\s+limit|limit\s+reached|resource_exhausted|overloaded|model\s+not\s+found|unavailable)",
-                combined_err,
-            )
+        is_quota_err = quota_wait.is_quota_error(combined_err) or bool(
+            re.search(r"(?i)(overloaded|model\s+not\s+found|unavailable)", combined_err)
         )
         if is_quota_err:
             last_is_rate_limit = True
+            if state_dir is not None:
+                quota_wait.record_wait(quota_pool, combined_err, state_dir, **exes)
         hit_timeout = timed_out_exc or (
             allow_tools
             and attempt_elapsed >= max(45, timeout - grace - 15)
