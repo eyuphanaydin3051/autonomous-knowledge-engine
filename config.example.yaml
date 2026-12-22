@@ -8,6 +8,7 @@ md_cache_dir: ".agent/md-cache"
 
 paths:
   agy_exe: "auto"
+  claude_exe: "auto"
   markitdown_exe: "auto"
   pdflatex_exe: "auto"
   sevenzip_exe: "auto"

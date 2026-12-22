@@ -46,3 +46,7 @@ __pycache__/
 .pytest_cache/
 *.db
 *.sqlite
+
+# Test leftovers and verifier output written outside a workspace
+unused/
+sayisal-dogrulama.json

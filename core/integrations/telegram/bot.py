@@ -3,7 +3,7 @@
 
 Thin launcher: the runtime lives in `tgbot/` (supervisor, PTB handlers, transport,
 logging); routing still goes through `action_router.py`. The scheduled task
-(`ODTU_Telegram_Bot`) keeps calling this file. Credentials come only from `.env` /
+(`<task_prefix>Telegram_Bot`) keeps calling this file. Credentials come only from `.env` /
 environment (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`).
 """
 

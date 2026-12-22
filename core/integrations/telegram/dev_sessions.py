@@ -553,7 +553,7 @@ def build_dev_prompt(
             "Rules reminder:\n"
             "- If you still need clarification or approval before editing, start your reply with `[SORU]` and numbered options (`1) ...`, `2) ...`).\n"
             f"- Otherwise execute the requested fix/feature, run `python -m py_compile` / unit tests to verify, and update `{workspace_root}\\.agent\\skills\\telegram-bot-bakim\\SKILL.md` (or `akademik-izleyici-bakim\\SKILL.md`) if relevant.\n"
-            "- CRITICAL SELF-RESTART RULE: Do NOT kill `bot.py` (`ODTU_Telegram_Bot`) synchronously inside your turn (or your Telegram reply will be cut off!). If `bot.py`, `action_router.py` or anything under `tgbot/` changed, end your response with `[RESTART_BOT]` on its own line; if `audit_api.py` or `notifier.py` changed, end with `[RESTART_DASHBOARD]`. The bot host will send your reply FIRST and then safely restart itself.\n"
+            "- CRITICAL SELF-RESTART RULE: Do NOT kill `bot.py` (its scheduled task) synchronously inside your turn (or your Telegram reply will be cut off!). If `bot.py`, `action_router.py` or anything under `tgbot/` changed, end your response with `[RESTART_BOT]` on its own line; if `audit_api.py` or `notifier.py` changed, end with `[RESTART_DASHBOARD]`. The bot host will send your reply FIRST and then safely restart itself.\n"
             "- TELEGRAM FORMATTING: Plain Turkish text, no `file:///` links, no raw LaTeX.\n"
         )
 
@@ -574,6 +574,16 @@ def build_dev_prompt(
         "4. TELEGRAM FORMATTING: Reply concisely in Turkish plain text (no `file:///` links, no raw LaTeX).\n\n"
         f"User request:\n{user_message.strip()}\n"
     )
+
+
+def _task_prefix() -> str:
+    """`scheduler.task_prefix` of the running configuration (`AKE_CONFIG`)."""
+    try:
+        text = Path(os.environ["AKE_CONFIG"]).read_text(encoding="utf-8-sig")
+    except (KeyError, OSError):
+        return "AKE_"
+    found = re.search(r"(?m)^\s*task_prefix\s*:\s*[\"']?([A-Za-z0-9_-]+)", text)
+    return found.group(1) if found else "AKE_"
 
 
 def schedule_delayed_restart(
@@ -603,7 +613,7 @@ def schedule_delayed_restart(
             "if (Test-Path $lp) { $r = (Get-Content $lp -Raw).Trim(); "
             "if ($r -match 'PID=(\\d+)') { Stop-Process -Id ([int]$Matches[1]) -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }; "
             "Remove-Item $lp -Force -ErrorAction SilentlyContinue }; "
-            "Start-ScheduledTask -TaskName 'ODTU_Telegram_Bot'"
+            f"Start-ScheduledTask -TaskName '{_task_prefix()}Telegram_Bot'"
         )
     ps_script = "; ".join(cmds)
     full_cmd = f'powershell.exe -NoProfile -WindowStyle Hidden -Command "{ps_script}"'

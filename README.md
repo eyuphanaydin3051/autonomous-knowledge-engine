@@ -1,5 +1,7 @@
 # Autonomous Knowledge Engine (AKE)
 
+> **Kurulum (TR):** Ders sistemini kendi Windows bilgisayarına kurmak için [KURULUM.md](KURULUM.md). Bu dal (`ders-sistemi`) genel çekirdeğin ders örneğidir; başka alanlar için `main` dalına bak.
+
 An autonomous, profile-driven academic and technical knowledge pipeline that watches local course materials, converts raw documents into structured Markdown notes, generates step-by-step solutions and LaTeX PDFs, builds exam study packages, and surfaces live progress via a local web dashboard and optional Telegram/webhook notifications.
 
 > **TR Özet:** Ders materyallerini (PDF, slayt, ödev, proje) otonom olarak tarayan, Markdown konu anlatımı ve LaTeX PDF üreten, sınav çalışma paketleri derleyen ve yerel web panosu ile Telegram bildirimleri sunan profil tabanlı açık kaynaklı bilgi motoru.

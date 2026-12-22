@@ -1907,7 +1907,7 @@ def _save_project_checkpoint(
         "5 saatlik Claude limiti doldu" if is_rate_limit
         else (f"Bekci durdurdu: {stop_reason}" if stop_reason else ("Zaman asimi" if timed_out else "Oturum yarida kesildi"))
     )
-    kaldigi["acik_notlar"] = f"{why}; limit/kuyruk acilinca ODTU_Proje_Zamanlayici claude --resume ile otomatik devam edecek."
+    kaldigi["acik_notlar"] = f"{why}; limit/kuyruk acilinca proje zamanlayici claude --resume ile otomatik devam edecek."
     kaldigi["kayit_zamani"] = now_dt.isoformat()
     pdata["kaldigi_yer"] = kaldigi
     _write_json_atomic(project_file, pdata)
@@ -2055,7 +2055,7 @@ def _run_dispatched_agent_worker(
             response_txt = (
                 "⏳ 5 saatlik Claude limiti dolduğu için oturum güvenle duraklatıldı. "
                 "Oturum ID proje_kisitlari.json (kaldigi_yer) içine kaydedildi; limit yenilendiğinde "
-                "ODTU_Proje_Zamanlayici aynı oturumu claude --resume ile kaldığı yerden otomatik devam ettirecek."
+                "proje zamanlayıcı aynı oturumu claude --resume ile kaldığı yerden otomatik devam ettirecek."
                 if is_rate_limit
                 else (
                     f"⏸️ İlerleme bekçisi işi durdurdu: {watchdog_reason}. "
