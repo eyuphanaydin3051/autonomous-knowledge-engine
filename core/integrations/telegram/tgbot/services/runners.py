@@ -30,6 +30,7 @@ from tgbot.domain.models import (  # noqa: F401
     normalize_model_id,
     _model_label,
     _parse_model_spec,
+    claude_cli_model,
 )
 from tgbot.services.cli import (  # noqa: F401
     _parse_agy_json_output,
@@ -246,7 +247,7 @@ def _run_light_model_chain(
                 "-p",
                 prompt,
                 "--model",
-                cli_model,
+                claude_cli_model(cli_model),
                 "--output-format",
                 "json",
             ]

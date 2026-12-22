@@ -28,6 +28,30 @@ logger = logging.getLogger("ake.telegram.router")
 
 DEFAULT_LIGHT_PRIMARY = "gemini-helium-low"
 
+# Family -> pinned Claude version (shared with watcher.ps1). claude.exe resolves the bare
+# aliases by its own installed version, so an old CLI would silently keep running old models.
+_CLAUDE_MODELS_FILE = Path(__file__).resolve().parents[4] / "claude-models.json"
+
+
+def _load_claude_models() -> Dict[str, Dict[str, str]]:
+    try:
+        return json.loads(_CLAUDE_MODELS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("claude-models.json unreadable (%s); bare CLI aliases are used", exc)
+        return {}
+
+
+CLAUDE_MODELS = _load_claude_models()
+
+
+def claude_cli_model(name: str) -> str:
+    """`opus` -> `claude-opus-X-Y`; full ids and unknown names are returned unchanged."""
+    return CLAUDE_MODELS.get(str(name or "").strip().lower(), {}).get("id") or name
+
+
+def claude_version_label(family: str) -> str:
+    return CLAUDE_MODELS.get(family, {}).get("label") or family.capitalize()
+
 
 # Gemini chains stay inside agy; Claude Code quota is kept for project work (no hidden claude:haiku backup).
 DEFAULT_LIGHT_FALLBACKS: Tuple[str, ...] = (
@@ -78,8 +102,8 @@ CHAT_MODEL_PRESETS = (
     ("h_high", "gemini-helium-high", "🧠 Helium High (Dengeli)"),
     ("n_med", "gemini-4-neon-medium", "🔬 Neon Medium (Derin Çözüm)"),
     # Claude models run only through Claude Code (claude.exe); they share the project quota.
-    ("cc_s", "claude:sonnet:high", "🟣 Sonnet 5.5 High (Claude Code)"),
-    ("cc_o", "claude:opus:medium", "🟣 Opus 5.5 Medium (Claude Code)"),
+    ("cc_s", "claude:sonnet:high", f"🟣 {claude_version_label('sonnet')} High (Claude Code)"),
+    ("cc_o", "claude:opus:medium", f"🟣 {claude_version_label('opus')} Medium (Claude Code)"),
 )
 
 

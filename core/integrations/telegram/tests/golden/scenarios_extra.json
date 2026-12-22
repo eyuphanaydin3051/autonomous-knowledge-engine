@@ -179,7 +179,7 @@
    false,
    false
   ],
-  "text": "Helium yedek yanıtı\n\n⚠️ Seçili model 🟣 Opus 5.5 Medium (Claude Code) kullanılamadı (kota/limit dolu) → gemini-helium-low ile yanıtlandı."
+  "text": "Helium yedek yanıtı\n\n⚠️ Seçili model 🟣 Opus 5.6 Medium (Claude Code) kullanılamadı (kota/limit dolu) → gemini-helium-low ile yanıtlandı."
  },
  "cmd/gelistir_task": {
   "ok": false,

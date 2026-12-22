@@ -31,27 +31,27 @@ scheduler:
 models:
   homework_primary: "gemini-4-neon-high"
   homework_fallbacks:
-    - "claude-opus-5-5-medium"
-    - "claude-sonnet-5-5-high"
+    - "claude:opus:medium"
+    - "claude:sonnet:high"
   project_primary: "gemini-4-carbon-high"
   project_fallbacks:
-    - "claude-opus-5-5-high"
-    - "claude-sonnet-5-5-high"
+    - "claude:opus:high"
+    - "claude:sonnet:high"
   audit_primary: "gemini-4-neon-medium"
   audit_fallbacks:
-    - "claude-sonnet-5-5-high"
-    - "claude-opus-5-5-medium"
+    - "claude:sonnet:high"
+    - "claude:opus:medium"
   report_audit_primary: "gemini-4-carbon-high"
   report_audit_fallbacks:
-    - "claude-opus-5-5-high"
-    - "claude-sonnet-5-5-high"
+    - "claude:opus:high"
+    - "claude:sonnet:high"
   standard_primary: "gemini-helium-medium"
   standard_fallbacks:
-    - "claude-sonnet-5-5-medium"
+    - "claude:sonnet:medium"
   light_primary: "gemini-helium-low"
   light_fallbacks:
-    - "claude-sonnet-5-5-low"
-    - "claude-sonnet-5-5-medium"
+    - "claude:sonnet:low"
+    - "claude:sonnet:medium"
 
 telegram:
   enabled: false

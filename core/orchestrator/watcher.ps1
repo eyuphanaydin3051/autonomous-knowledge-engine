@@ -631,6 +631,23 @@ function Get-LastSessionId([string]$TargetDesc, [string]$Model) {
     return $null
 }
 
+# Family -> pinned Claude version from core/claude-models.json (shared with the Python router).
+# claude.exe resolves bare aliases by its own installed version, so they are never passed as-is.
+function Resolve-ClaudeCliModel([string]$Name) {
+    if ($null -eq $script:ClaudeModelMap) {
+        $mapFile = Join-Path (Split-Path -Parent $PSScriptRoot) "claude-models.json"
+        try {
+            $script:ClaudeModelMap = Get-Content -LiteralPath $mapFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+        } catch {
+            Write-Log "UYARI: claude-models.json okunamadi, CLI takma adlari kullaniliyor: $($_.Exception.Message)"
+            $script:ClaudeModelMap = [PSCustomObject]@{}
+        }
+    }
+    $entry = $script:ClaudeModelMap.PSObject.Properties[$Name]
+    if ($entry -and $entry.Value.id) { return [string]$entry.Value.id }
+    return $Name
+}
+
 function Parse-ModelSpec([string]$ModelSpec) {
     $raw = if ($ModelSpec) { $ModelSpec.Trim() } else { "" }
     if ($raw -match '^claude:([^:]+)(?::([^:]+))?$') {
@@ -750,7 +767,7 @@ function Invoke-Agy([string]$Model, [string]$PromptText, [string]$TargetDesc = "
 
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         if ($isClaude) {
-            $argStr = "-p $safePrompt --model $($spec.Model) --output-format json --dangerously-skip-permissions"
+            $argStr = "-p $safePrompt --model $(Resolve-ClaudeCliModel $spec.Model) --output-format json --dangerously-skip-permissions"
             if (-not [string]::IsNullOrWhiteSpace($spec.Effort)) {
                 $argStr += " --effort $($spec.Effort)"
             }
