@@ -10,6 +10,20 @@ Klasöre bıraktığın materyali, senin tanımladığın aşamalardan geçirip 
 klasör izleme → kuyruk → aşamalar (model / komut / elle) → onay veya düzeltme notu → sonuç klasörü
 ```
 
+## Yapay zekâyla kurulum (önerilen)
+
+Claude Code, `agy` veya benzeri bir ajana şunu yapıştır:
+
+```text
+Şu projeyi bilgisayarıma kurmak istiyorum: <repo-adresi> (dal: main)
+Önce repodaki YAPAY_ZEKA_KURULUM.md dosyasını oku ve oradaki sırayı izle. Hiçbir şey kurmadan önce hangi yapıları
+istediğimi (Telegram botu, oto uyandırma, bildirim vb.) bana tek tek sor. Sonra bana özel becerileri (skill) sorularla
+birlikte oluşturalım. Özeti onaylamadan kuruluma başlama.
+```
+
+> **Yapay zekâ ajanıysan:** kullanıcı bu projeyi kurmanı istediyse aşağıdaki komutları doğrudan çalıştırma. Önce
+> [YAPAY_ZEKA_KURULUM.md](YAPAY_ZEKA_KURULUM.md) dosyasını oku; kurulum kullanıcıya sorularak özelleştirilir.
+
 ## Önce bunu oku: iki ayrı klasör var
 
 | | Motor (bu repo) | Çalışma alanı (ör. `workspace/`) |
@@ -34,7 +48,7 @@ klasör izleme → kuyruk → aşamalar (model / komut / elle) → onay veya dü
   sonuç klasörünün üzerine yazılmaz.
 - **Kontrol:** yerel web paneli, isteğe bağlı Telegram botu; Telegram, Discord ve ntfy bildirimleri.
 
-## Kurulum
+## Elle kurulum
 
 Gerekenler: Python 3.9+ ve en az bir model aracı (Claude Code veya `agy`), kendi hesabınla giriş yapılmış olarak.
 Video profilinin kurgu aşaması için ayrıca `ffmpeg` (4.1 veya yenisi).
@@ -73,6 +87,7 @@ Ayrıntılar: [Profil rehberi](docs/PROFIL_REHBERI.md). Hazır örnekler:
 
 ```text
 ake.py                     giriş noktası
+YAPAY_ZEKA_KURULUM.md     ajanın kurulumda soracakları ve izleyeceği sıra
 core/ake/                  alandan bağımsız motor
 core/panel/                web paneli
 core/tests/                testler (sahte modelle; ağ ve kota kullanmaz)
