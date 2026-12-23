@@ -5,6 +5,9 @@ anlatımı, ödevden çözüm üretir, sonucu LaTeX PDF'e çevirir. Kendi dersle
 
 Dersle ilgisi olmayan bir alan için (video, içerik vb.) `main` dalındaki genel çekirdeği kullan.
 
+> **Yapay zekâya kurduracaksan** ya da yapay zekâ ajanıysan önce [YAPAY_ZEKA_KURULUM.md](YAPAY_ZEKA_KURULUM.md):
+> hangi yapıların ve becerilerin kurulacağı tek tek sorulur. Aşağısı elle kurulum içindir.
+
 ## 1. Gerekenler
 
 | Araç | Ne için | Zorunlu mu |
@@ -59,6 +62,11 @@ powershell -ExecutionPolicy Bypass -Command ".\scripts\kur.ps1 -CalismaAlani 'D:
 | `AKE_Saglik_Bekcisi` | 5 dakikada bir görevlerin çalıştığını denetler |
 | `AKE_Proje_Zamanlayici` | `-ProjeZamanlayici` eklersen: dönem projesini saatlik ilerletir ([README](README.md)) |
 | `AKE_Telegram_Bot` | `-TelegramBotu` eklersen: önce `.env` ve `config.yaml` içindeki `telegram` bölümünü doldur |
+| `AKE_Uyut`, `AKE_Uyandir` | `-UyutUyandir` eklersen: gece işler bitince bilgisayarı hazırda bekletir, sabah uyandırıp yeni materyali işler |
+
+Uyutma ve uyandırma saatleri `config.yaml → scheduler` içindeki `sleep_window_*` ve `wake_window_*` değerlerinden gelir
+(varsayılan 01:00 ve 09:00). Windows'ta hazırda bekletme ve uyandırma zamanlayıcıları açık olmalı. Uyandırma görevi,
+bilgisayar prizdeyken kendiliğinden uyumayı kalıcı olarak kapatır; geri almak için Windows güç ayarlarını kullan.
 
 Görevler model kotanı kendiliğinden harcar. Kaldırmak için `-Gorevler` yerine `-GorevleriKaldir` yaz.
 

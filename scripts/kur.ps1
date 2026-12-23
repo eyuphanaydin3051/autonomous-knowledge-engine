@@ -19,6 +19,7 @@ param(
     [switch]$Gorevler,
     [switch]$TelegramBotu,
     [switch]$ProjeZamanlayici,
+    [switch]$UyutUyandir,
     [switch]$GorevleriKaldir
 )
 
@@ -41,7 +42,7 @@ function Get-TaskPrefix {
     return "AKE_"
 }
 
-$TaskNames = @("YeniDosya", "Gece_Denetim", "Saglik_Bekcisi", "Proje_Zamanlayici", "Telegram_Bot")
+$TaskNames = @("YeniDosya", "Gece_Denetim", "Saglik_Bekcisi", "Proje_Zamanlayici", "Telegram_Bot", "Uyut", "Uyandir")
 
 if ($GorevleriKaldir) {
     if (-not (Test-Path -LiteralPath $Config)) { throw "config.yaml bulunamadı: $Config" }
@@ -215,6 +216,17 @@ if ($Gorevler) {
                     Cmd = @($python, "$core\integrations\telegram\bot.py", "--config", $Config) }
     }
 
+    if ($UyutUyandir) {
+        # Saatler config.yaml penceresinin içinde kalmalı; power-manager.ps1 pencere dışında çalışmaz
+        $power = $psArgs + "$core\orchestrator\power-manager.ps1", "-ConfigPath", $Config, "-Action"
+        $sleepAt = [datetime]::Today.AddMinutes(($cfg.Scheduler.SleepWindowStartMin + 10) % 1440)
+        $wakeAt = [datetime]::Today.AddMinutes(($cfg.Scheduler.WakeWindowStartMin + 5) % 1440)
+        $plan += @{ Name = "Uyut"; Cmd = $power + "Sleep"; Limit = 180
+                    Trigger = (New-ScheduledTaskTrigger -Daily -At $sleepAt) }
+        $plan += @{ Name = "Uyandir"; Cmd = $power + "Wake"; Limit = 120; Wake = $true
+                    Trigger = (New-ScheduledTaskTrigger -Daily -At $wakeAt) }
+    }
+
     $expected = @()
     foreach ($item in $plan) {
         $name = "$prefix$($item.Name)"
@@ -225,13 +237,15 @@ if ($Gorevler) {
         $arguments = (@("//B", $Launcher) + $item.Cmd | ForEach-Object { "`"$_`"" }) -join " "
         $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument $arguments
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes $item.Limit)
+            -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes $item.Limit) `
+            -WakeToRun:([bool]$item.Wake)
         $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
         Register-ScheduledTask -TaskName $name -Action $action -Trigger $item.Trigger -Settings $settings `
             -Principal $principal -Force | Out-Null
         Write-Ok "Görev: $name"
         $expected += [ordered]@{ name = $name; state = $(if ($item.Name -eq "Telegram_Bot") { "Running" } else { "Ready" })
-                                 logon_type = "Interactive"; critical = ($item.Name -ne "Saglik_Bekcisi") }
+                                 logon_type = "Interactive"; critical = ($item.Name -ne "Saglik_Bekcisi")
+                                 wake_to_run = [bool]$item.Wake }
     }
     $registry = [ordered]@{
         ignore_results = 0, 267008, 267009, 267011, 267014

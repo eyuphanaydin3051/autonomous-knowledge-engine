@@ -12,6 +12,7 @@ Bu dosya, repoda çalışan her yapay zekâ ajanı içindir (Claude Code, `agy`,
 
 | İstek | Çalışacağın yer |
 | :-- | :-- |
+| Bu sistemi kullanıcının bilgisayarına kurma | önce [YAPAY_ZEKA_KURULUM.md](YAPAY_ZEKA_KURULUM.md) dosyasını oku; sormadan kurma |
 | Ödev çöz, not yaz, PDF üret, ders dosyası düzenle | çalışma alanı; bu repoda hiçbir dosyayı değiştirme |
 | Kişisel ayar, model, ders listesi, beceri uyarlaması | çalışma alanındaki `config.yaml`, `workspace.json`, `.agent/skills/` |
 | Motorun kendisinde hata veya yeni özellik | bu repo |

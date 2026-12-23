@@ -6,6 +6,20 @@ An autonomous, profile-driven academic and technical knowledge pipeline that wat
 
 > **TR Özet:** Ders materyallerini (PDF, slayt, ödev, proje) otonom olarak tarayan, Markdown konu anlatımı ve LaTeX PDF üreten, sınav çalışma paketleri derleyen ve yerel web panosu ile Telegram bildirimleri sunan profil tabanlı açık kaynaklı bilgi motoru.
 
+## Yapay zekâyla kurulum (önerilen)
+
+Claude Code, `agy` veya benzeri bir ajana şunu yapıştır:
+
+```text
+Şu projeyi bilgisayarıma kurmak istiyorum: <repo-adresi> (dal: ders-sistemi)
+Önce repodaki YAPAY_ZEKA_KURULUM.md dosyasını oku ve oradaki sırayı izle. Hiçbir şey kurmadan önce hangi yapıları
+istediğimi (Telegram botu, oto uyandırma, bildirim vb.) bana tek tek sor. Sonra bana özel becerileri (skill) sorularla
+birlikte oluşturalım. Özeti onaylamadan kuruluma başlama.
+```
+
+> **Yapay zekâ ajanıysan:** kullanıcı bu projeyi kurmanı istediyse aşağıdaki komutları doğrudan çalıştırma. Önce
+> [YAPAY_ZEKA_KURULUM.md](YAPAY_ZEKA_KURULUM.md) dosyasını oku; kurulum kullanıcıya sorularak özelleştirilir.
+
 ## Önce bunu oku: iki ayrı klasör var
 
 | | Motor (bu repo) | Çalışma alanı (ör. `D:\Dersler`) |
